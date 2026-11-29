@@ -31,6 +31,7 @@ import {
 } from './models';
 import { createProceduralTextures, ProceduralTextureSet } from './textures';
 import { CookingParticleAnchors, CookingParticleSystem } from './cookingParticles';
+import { FishingEffects } from './fishingEffects';
 
 const _vec3A = new THREE.Vector3();
 const _vec3B = new THREE.Vector3();
@@ -60,6 +61,7 @@ export interface TuvaluWorldCallbacks {
   onZoneAutoSwitch?: (zone: MapZone) => void;
   onStationClick?: (action: string) => void;
   onNearStationChange?: (station: string | null) => void;
+  onCanCastChange?: (canCast: boolean) => void;
   onSailingUpdate?: (info: SailingTelemetry) => void;
   onAutoBoardBoat?: (target: IslandId) => void;
 }
@@ -132,7 +134,14 @@ export class TuvaluWorld {
   // Fishing visuals
   private bobber: THREE.Group;
   private fishingLine: THREE.Line;
-  private linePositions = new Float32Array(6);
+  private readonly linePointCount = 13;
+  private linePositions = new Float32Array(13 * 3);
+  private castOrigin = new THREE.Vector3();
+  private castTarget = new THREE.Vector3(0, 0.04, 17.5);
+  private bobberBaseX = 0;
+  private bobberBaseZ = 17.5;
+  private fishingPhaseTimer = 0;
+  private fishingEffects!: FishingEffects;
   private caughtFishShowcase: THREE.Group | null = null;
   private boardFishMesh: THREE.Group | null = null;
   private platePlayerItems: THREE.Object3D[] = [];
@@ -162,6 +171,7 @@ export class TuvaluWorld {
   private cameraLookCurrent = new THREE.Vector3(0, 1.4, 2);
   private shakeIntensity = 0;
   private nearStation: string | null = null;
+  private lastCanCast = true;
 
   // Dynamic Weather & Judge Evaluation Animation
   private hemiLight!: THREE.HemisphereLight;
@@ -318,7 +328,12 @@ export class TuvaluWorld {
       new THREE.SphereGeometry(0.14, 12, 10, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2),
       new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3 }),
     );
-    this.bobber.add(bobTop, bobBot);
+    const bobStem = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.012, 0.016, 0.24, 6),
+      new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xfacc15, emissiveIntensity: 0.25, roughness: 0.3 }),
+    );
+    bobStem.position.y = 0.22;
+    this.bobber.add(bobTop, bobBot, bobStem);
     this.bobber.visible = false;
     this.scene.add(this.bobber);
 
@@ -326,18 +341,20 @@ export class TuvaluWorld {
     lineGeo.setAttribute('position', new THREE.BufferAttribute(this.linePositions, 3));
     this.fishingLine = new THREE.Line(
       lineGeo,
-      new THREE.LineBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.85 }),
+      new THREE.LineBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.88 }),
     );
     this.fishingLine.frustumCulled = false;
     this.fishingLine.visible = false;
     this.scene.add(this.fishingLine);
 
-    // Pooled Particles & Procedural Cooking Shader Particle System
+    // Pooled Particles & Procedural Cooking/Fishing Shader Particle Systems
     this.initParticlePool();
     this.scene.add(this.particleGroup);
 
     this.cookingParticles = new CookingParticleSystem(maxAniso, this.pixelRatio);
     this.scene.add(this.cookingParticles.group);
+    this.fishingEffects = new FishingEffects(maxAniso, this.pixelRatio);
+    this.scene.add(this.fishingEffects.group);
     this.scene.updateMatrixWorld(true);
     this.refreshKitchenParticleAnchors();
 
@@ -772,11 +789,16 @@ export class TuvaluWorld {
 
   private resetActorPoses() {
     this.player.root.rotation.x = 0;
+    this.player.root.rotation.z = 0;
     this.player.head.rotation.x = 0;
+    this.player.head.rotation.y = 0;
     this.player.leftArm.rotation.set(0, 0, 0);
     this.player.rightArm.rotation.set(0, 0, 0);
     this.player.leftLeg.rotation.set(0, 0, 0);
     this.player.rightLeg.rotation.set(0, 0, 0);
+    if (this.player.rodGroup) this.player.rodGroup.rotation.set(Math.PI * 0.35, 0, 0);
+    if (this.player.rodMidPivot) this.player.rodMidPivot.rotation.set(0, 0, 0);
+    if (this.player.rodTipPivot) this.player.rodTipPivot.rotation.set(0, 0, 0);
 
     this.rivalNpc.root.rotation.x = 0;
     this.rivalNpc.head.rotation.x = 0;
@@ -928,8 +950,80 @@ export class TuvaluWorld {
     return FUNAFUTI_DOCK_BOAT_POS;
   }
 
+  private isWaterAt(x: number, z: number): boolean {
+    // 1. Funafuti coral sand island & shallow beach perimeter (exact wobble match)
+    const ux = x / 1.18;
+    const uz = (z + 13.5) / 0.86;
+    const ang = Math.atan2(uz, ux);
+    const wobble = 1 + Math.sin(ang * 3) * 0.06 + Math.cos(ang * 5) * 0.04;
+    if (Math.hypot(ux, uz) <= 24.6 * wobble) return false;
+
+    // 2. South Fishing Pier wooden deck
+    if (Math.abs(x) <= 2.15 && z >= 1.8 && z <= 14.35) return false;
+
+    // 3. East Boat Dock wooden deck
+    if (x >= 20.5 && x <= 32.35 && Math.abs(z - (-5.5)) <= 2.35) return false;
+
+    // 4. Moored boat hull
+    if (Math.hypot(x - this.boat.root.position.x, z - this.boat.root.position.z) < 2.35) return false;
+
+    // 5. Outer islands & return docks
+    for (const isl of OUTER_ISLANDS) {
+      const dx = x - isl.position.x;
+      const dz = z - isl.position.z;
+      if (Math.hypot(dx, dz) <= 20.6) return false;
+      if (Math.abs(dx) <= 2.75 && dz >= 10.5 && dz <= 22.1) return false;
+    }
+    return true;
+  }
+
+  public checkFishingCastSpot(): { valid: boolean; targetX?: number; targetZ?: number; reason?: string } {
+    if (this.zone !== 'fishing') {
+      return { valid: false, reason: '외부 낚시터 바다 근처에서만 찌를 던질 수 있습니다.' };
+    }
+
+    const px = this.player.root.position.x;
+    const pz = this.player.root.position.z;
+    const yaw = this.player.root.rotation.y;
+    const fx = Math.sin(yaw);
+    const fz = Math.cos(yaw);
+
+    // Prevent casting across the Kitchen building
+    for (let s = 1.2; s <= 4.0; s += 1.4) {
+      const mx = px + fx * s;
+      const mz = pz + fz * s;
+      if (Math.abs(mx) < 6.0 && mz > -14.2 && mz < -2.8) {
+        return { valid: false, reason: '건물이나 육지 쪽으로는 찌를 던질 수 없습니다! 바다를 향해 서세요.' };
+      }
+    }
+
+    const distances = [4.5, 5.1, 5.7];
+    for (const d of distances) {
+      const tx = px + fx * d;
+      const tz = pz + fz * d;
+      if (this.isWaterAt(tx, tz) && this.isWaterAt(px + fx * (d + 0.6), pz + fz * (d + 0.6))) {
+        return { valid: true, targetX: tx, targetZ: tz };
+      }
+    }
+
+    const onPierOrDock =
+      (pz >= 2.0 && Math.abs(px) <= 1.8) || (px >= 20.6 && Math.abs(pz - (-5.5)) <= 2.2);
+    if (onPierOrDock) {
+      return {
+        valid: false,
+        reason: '부두 위나 육지 방향으로는 던질 수 없습니다! 바다 쪽을 바라보고 찌를 던지세요.',
+      };
+    }
+
+    return {
+      valid: false,
+      reason: '땅 위에는 찌를 던질 수 없습니다! 낚시터 다리나 해변 물가로 이동해 바다를 향해 던지세요.',
+    };
+  }
+
   public setFishingPhase(phase: FishingPhase, caughtSpecies?: FishSpecies, hookedTier?: FishTier) {
     this.fishingPhase = phase;
+    this.fishingPhaseTimer = 0;
     if (hookedTier) {
       this.hookedTier = hookedTier;
     }
@@ -937,29 +1031,51 @@ export class TuvaluWorld {
       this.hookedTier = 'common';
       this.reelSplashTimer = 0;
       this.bobber.visible = false;
+      this.bobber.rotation.set(0, 0, 0);
       this.fishingLine.visible = false;
+      this.fishingEffects.clear();
       this.clearShowcaseFish();
       this.resetActorPoses();
     } else if (phase === 'casting' || phase === 'waiting' || phase === 'biting' || phase === 'reeling') {
       this.clearShowcaseFish();
       this.bobber.visible = true;
       this.fishingLine.visible = true;
-      const forwardX = Math.sin(this.player.root.rotation.y);
-      const forwardZ = Math.cos(this.player.root.rotation.y);
-      this.bobber.position.set(
-        this.player.root.position.x + forwardX * 4.5,
-        0.04,
-        Math.max(15.2, this.player.root.position.z + forwardZ * 4.5),
-      );
-      if (phase === 'waiting') {
-        this.spawnBurst(this.bobber.position, 0xe0f2fe, 10, 2.8);
-      } else if (phase === 'biting' && hookedTier) {
-        const tierCol = parseInt(FISH_TIERS[hookedTier].colorHex.replace('#', ''), 16);
-        const burstCount = hookedTier === 'mythic' ? 22 : hookedTier === 'legendary' ? 16 : hookedTier === 'epic' ? 12 : 8;
-        this.spawnBurst(this.bobber.position, tierCol, burstCount, 3.8);
+
+      if (phase === 'casting') {
+        const spot = this.checkFishingCastSpot();
+        if (spot.valid && spot.targetX !== undefined && spot.targetZ !== undefined) {
+          this.bobberBaseX = spot.targetX;
+          this.bobberBaseZ = spot.targetZ;
+        } else {
+          const fx = Math.sin(this.player.root.rotation.y);
+          const fz = Math.cos(this.player.root.rotation.y);
+          this.bobberBaseX = this.player.root.position.x + fx * 4.8;
+          this.bobberBaseZ = this.player.root.position.z + fz * 4.8;
+        }
+        this.castTarget.set(this.bobberBaseX, 0.04, this.bobberBaseZ);
+        if (this.player.rodTip) {
+          this.player.rodTip.getWorldPosition(this.castOrigin);
+        } else {
+          this.castOrigin.copy(this.player.root.position).add(new THREE.Vector3(0, 2.2, 0));
+        }
+        this.bobber.position.copy(this.castOrigin);
+        this.bobber.rotation.set(0, 0, 0);
+      } else {
+        this.bobber.position.set(this.bobberBaseX, 0.04, this.bobberBaseZ);
+        if (phase === 'waiting') {
+          this.fishingEffects.triggerWaterSplash(this.bobber.position, 22, 1.05, 0xe0f2fe);
+        } else if (phase === 'biting' && hookedTier) {
+          const tierCol = parseInt(FISH_TIERS[hookedTier].colorHex.replace('#', ''), 16);
+          const burstCount = hookedTier === 'mythic' ? 30 : hookedTier === 'legendary' ? 24 : hookedTier === 'epic' ? 18 : 14;
+          const strength = hookedTier === 'mythic' ? 1.65 : hookedTier === 'legendary' ? 1.4 : 1.15;
+          this.fishingEffects.triggerWaterSplash(this.bobber.position, burstCount, strength, tierCol);
+        } else if (phase === 'reeling') {
+          this.fishingEffects.triggerWaterSplash(this.bobber.position, 18, 1.25, 0xe0f2fe);
+        }
       }
     } else if (phase === 'caught' && caughtSpecies) {
       this.bobber.visible = false;
+      this.bobber.rotation.set(0, 0, 0);
       this.fishingLine.visible = false;
       this.showCaughtFish(caughtSpecies);
     }
@@ -1519,9 +1635,9 @@ export class TuvaluWorld {
               return;
             }
           } else {
-            // Free exploration across expanded Funafuti island ellipse
-            const ex = nx / 22.8;
-            const ez = (nz + 13.5) / 17.5;
+            // Free exploration across expanded Funafuti island sandy plateau
+            const ex = nx / 24.0;
+            const ez = (nz + 13.5) / 17.8;
             const d2 = ex * ex + ez * ez;
             if (d2 > 1.0) {
               const s = 1 / Math.sqrt(d2);
@@ -1611,10 +1727,14 @@ export class TuvaluWorld {
     this.playerShadow.scale.setScalar(shadowScale);
     this.playerShadow.position.set(this.player.root.position.x, shadowY, this.player.root.position.z);
 
+    if (this.fishingPhase !== 'idle') {
+      this.fishingPhaseTimer += dt;
+    }
+
     // Rich Character & NPC Animations
     this.updateCharacterAnimations(dt, moving);
 
-    // Bobber & fishing line animation (intensity scales with hooked fish tier)
+    // Bobber & curved fishing line animation (parabolic cast arc, bite plunge, reeling fight)
     if (this.bobber.visible && this.player.rodTip) {
       const tierPower =
         this.hookedTier === 'mythic'
@@ -1626,32 +1746,89 @@ export class TuvaluWorld {
               : this.hookedTier === 'uncommon'
                 ? 1.15
                 : 1.0;
-      const dip =
-        this.fishingPhase === 'biting'
-          ? Math.sin(this.elapsed * 22 * tierPower) * (0.14 * tierPower) - 0.14
-          : Math.sin(this.elapsed * 3.5) * 0.05;
-      this.bobber.position.y = 0.03 + dip;
-      if (this.fishingPhase === 'reeling') {
-        this.bobber.position.x += Math.sin(this.elapsed * 14 * tierPower) * 1.6 * tierPower * dt;
-        this.reelSplashTimer -= dt;
-        if (this.reelSplashTimer <= 0) {
-          this.reelSplashTimer = Math.max(0.18, 0.55 - tierPower * 0.16);
-          const splashCol =
-            this.hookedTier === 'mythic' || this.hookedTier === 'legendary'
-              ? parseInt(FISH_TIERS[this.hookedTier].colorHex.replace('#', ''), 16)
-              : 0xe0f2fe;
-          this.spawnBurst(this.bobber.position, splashCol, Math.round(4 * tierPower), 2.2 * tierPower);
-        }
-      }
+
       this.player.rodTip.getWorldPosition(_vec3A);
-      this.linePositions[0] = _vec3A.x;
-      this.linePositions[1] = _vec3A.y;
-      this.linePositions[2] = _vec3A.z;
-      this.linePositions[3] = this.bobber.position.x;
-      this.linePositions[4] = this.bobber.position.y + 0.08;
-      this.linePositions[5] = this.bobber.position.z;
+
+      if (this.fishingPhase === 'casting') {
+        const u = Math.min(1, this.fishingPhaseTimer / 0.35);
+        if (u < 0.32) {
+          // Bobber hangs near rod tip during wind-up backswing
+          this.bobber.position.set(_vec3A.x, Math.max(0.4, _vec3A.y - 0.35), _vec3A.z);
+          this.bobber.rotation.set(-0.4, 0, 0);
+        } else {
+          // Parabolic cast flight from rod tip out to validated water target
+          const f = (u - 0.32) / 0.68;
+          const easeOut = 1 - (1 - f) * (1 - f);
+          const bx = THREE.MathUtils.lerp(_vec3A.x, this.castTarget.x, easeOut);
+          const bz = THREE.MathUtils.lerp(_vec3A.z, this.castTarget.z, easeOut);
+          const by = THREE.MathUtils.lerp(_vec3A.y - 0.25, 0.04, f * f) + Math.sin(f * Math.PI) * 2.1;
+          this.bobber.position.set(bx, by, bz);
+          this.bobber.rotation.x = (0.5 - f) * 1.4;
+        }
+      } else if (this.fishingPhase === 'waiting') {
+        const wave = Math.sin(this.elapsed * 3.2) * 0.055;
+        this.bobber.position.set(this.bobberBaseX, 0.03 + wave, this.bobberBaseZ);
+        this.bobber.rotation.x = Math.sin(this.elapsed * 2.4) * 0.14;
+        this.bobber.rotation.z = Math.cos(this.elapsed * 2.0) * 0.12;
+      } else if (this.fishingPhase === 'biting') {
+        const plunge = Math.sin(this.elapsed * 22 * tierPower) * (0.14 * tierPower) - 0.11;
+        this.bobber.position.set(
+          this.bobberBaseX + Math.sin(this.elapsed * 18) * 0.12,
+          0.01 + plunge,
+          this.bobberBaseZ + Math.cos(this.elapsed * 16) * 0.12,
+        );
+        this.bobber.rotation.x = Math.sin(this.elapsed * 22) * 0.62;
+        this.bobber.rotation.z = Math.cos(this.elapsed * 19) * 0.55;
+      } else if (this.fishingPhase === 'reeling') {
+        const dartX = Math.sin(this.elapsed * 4.4 * tierPower) * 1.05;
+        const dartZ = Math.cos(this.elapsed * 3.1 * tierPower) * 0.42;
+        const candX = this.bobberBaseX + dartX;
+        const candZ = this.bobberBaseZ + dartZ;
+        if (this.isWaterAt(candX, candZ)) {
+          this.bobber.position.x = candX;
+          this.bobber.position.z = candZ;
+        }
+        this.bobber.position.y = -0.02 + Math.sin(this.elapsed * 16 * tierPower) * 0.11;
+        this.bobber.rotation.x = -0.45 + Math.sin(this.elapsed * 14) * 0.38;
+        this.bobber.rotation.z = Math.cos(this.elapsed * 13) * 0.45;
+      }
+
+      // 13-vertex curved catenary / taut fishing line
+      const sagAmp =
+        this.fishingPhase === 'waiting'
+          ? 0.48
+          : this.fishingPhase === 'casting'
+            ? 0.32
+            : 0.03;
+      const vibAmp = this.fishingPhase === 'reeling' || this.fishingPhase === 'biting' ? 0.018 * tierPower : 0;
+      const bx = this.bobber.position.x;
+      const by = this.bobber.position.y + 0.08;
+      const bz = this.bobber.position.z;
+
+      for (let i = 0; i < this.linePointCount; i++) {
+        const t = i / (this.linePointCount - 1);
+        const arc = Math.sin(t * Math.PI);
+        const vib = vibAmp > 0 ? Math.sin(this.elapsed * 42 + t * 9) * vibAmp * arc : 0;
+        const lx = THREE.MathUtils.lerp(_vec3A.x, bx, t) + vib;
+        const lz = THREE.MathUtils.lerp(_vec3A.z, bz, t);
+        const rawY = THREE.MathUtils.lerp(_vec3A.y, by, t) - arc * sagAmp;
+        const ly = Math.max(0.05, rawY);
+        const idx = i * 3;
+        this.linePositions[idx] = lx;
+        this.linePositions[idx + 1] = ly;
+        this.linePositions[idx + 2] = lz;
+      }
       this.fishingLine.geometry.attributes.position.needsUpdate = true;
     }
+
+    this.fishingEffects.update(
+      dt,
+      this.fishingPhase,
+      this.bobber.position,
+      this.bobber.visible,
+      this.hookedTier,
+      this.pixelRatio,
+    );
 
     // Caught fish showcase spin
     if (this.caughtFishShowcase) {
@@ -1847,10 +2024,23 @@ export class TuvaluWorld {
     }
 
     // Normal walking, jumping, fishing & cooking motions
-    this.player.root.rotation.x = THREE.MathUtils.damp(this.player.root.rotation.x, 0, 10, dt);
-    this.player.head.rotation.x = THREE.MathUtils.damp(this.player.head.rotation.x, 0, 10, dt);
-    this.player.leftArm.rotation.z = THREE.MathUtils.damp(this.player.leftArm.rotation.z, 0, 10, dt);
-    this.player.rightArm.rotation.z = THREE.MathUtils.damp(this.player.rightArm.rotation.z, 0, 10, dt);
+    if (this.fishingPhase === 'idle' || this.cookingStage !== 'none') {
+      this.player.root.rotation.x = THREE.MathUtils.damp(this.player.root.rotation.x, 0, 10, dt);
+      this.player.root.rotation.z = THREE.MathUtils.damp(this.player.root.rotation.z, 0, 10, dt);
+      this.player.head.rotation.x = THREE.MathUtils.damp(this.player.head.rotation.x, 0, 10, dt);
+      this.player.head.rotation.y = THREE.MathUtils.damp(this.player.head.rotation.y, 0, 10, dt);
+      this.player.leftArm.rotation.z = THREE.MathUtils.damp(this.player.leftArm.rotation.z, 0, 10, dt);
+      this.player.rightArm.rotation.z = THREE.MathUtils.damp(this.player.rightArm.rotation.z, 0, 10, dt);
+      if (this.player.rodGroup) {
+        this.player.rodGroup.rotation.x = THREE.MathUtils.damp(this.player.rodGroup.rotation.x, Math.PI * 0.35, 10, dt);
+      }
+      if (this.player.rodMidPivot) {
+        this.player.rodMidPivot.rotation.x = THREE.MathUtils.damp(this.player.rodMidPivot.rotation.x, 0, 12, dt);
+      }
+      if (this.player.rodTipPivot) {
+        this.player.rodTipPivot.rotation.x = THREE.MathUtils.damp(this.player.rodTipPivot.rotation.x, 0, 12, dt);
+      }
+    }
 
     if (!this.isGrounded && this.zone !== 'sailing') {
       this.player.leftArm.rotation.x = -0.85;
@@ -1864,24 +2054,148 @@ export class TuvaluWorld {
       this.player.leftArm.rotation.x = -swing * 0.6;
       this.player.rightArm.rotation.x = swing * 0.6;
     } else if (this.fishingPhase === 'casting') {
-      this.player.rightArm.rotation.x = -1.35 + Math.sin(this.elapsed * 20) * 0.35;
-      this.player.leftArm.rotation.x = -0.45;
-    } else if (this.fishingPhase === 'reeling' || this.fishingPhase === 'biting') {
+      const u = Math.min(1, this.fishingPhaseTimer / 0.35);
+      if (u < 0.35) {
+        // Beat 1: Wind-up backswing with torso lean & rod loading back
+        const w = u / 0.35;
+        this.player.root.rotation.x = THREE.MathUtils.lerp(0, -0.22, w);
+        this.player.root.rotation.z = THREE.MathUtils.lerp(0, -0.06, w);
+        this.player.head.rotation.x = THREE.MathUtils.lerp(0, -0.14, w);
+        this.player.rightArm.rotation.x = THREE.MathUtils.lerp(-0.4, -2.62, w);
+        this.player.rightArm.rotation.z = -0.15 * w;
+        this.player.leftArm.rotation.x = THREE.MathUtils.lerp(0, -0.5, w);
+        this.player.leftLeg.rotation.x = -0.24 * w;
+        this.player.rightLeg.rotation.x = 0.24 * w;
+        if (this.player.rodMidPivot) this.player.rodMidPivot.rotation.x = -0.34 * w;
+        if (this.player.rodTipPivot) this.player.rodTipPivot.rotation.x = -0.46 * w;
+      } else {
+        // Beat 2: Energetic forward whip & follow-through
+        const f = (u - 0.35) / 0.65;
+        const snap = Math.sin(Math.min(1, f * 1.35) * Math.PI * 0.5);
+        const whipRebound = Math.sin(f * Math.PI * 2) * 0.25 * (1 - f);
+        this.player.root.rotation.x = THREE.MathUtils.lerp(-0.22, 0.22, snap);
+        this.player.root.rotation.z = THREE.MathUtils.lerp(-0.06, 0.04, snap);
+        this.player.head.rotation.x = THREE.MathUtils.lerp(-0.14, 0.16, snap);
+        this.player.rightArm.rotation.x = THREE.MathUtils.lerp(-2.62, -0.62, snap);
+        this.player.rightArm.rotation.z = -0.06;
+        this.player.leftArm.rotation.x = THREE.MathUtils.lerp(-0.5, 0.28, snap);
+        this.player.leftLeg.rotation.x = 0.22 * snap;
+        this.player.rightLeg.rotation.x = -0.22 * snap;
+        if (this.player.rodMidPivot) this.player.rodMidPivot.rotation.x = 0.38 * Math.sin(f * Math.PI) + whipRebound;
+        if (this.player.rodTipPivot) this.player.rodTipPivot.rotation.x = 0.55 * Math.sin(f * Math.PI) + whipRebound * 1.3;
+      }
+    } else if (this.fishingPhase === 'waiting') {
+      // Steady two-handed rod stance watching the bobber
+      const breath = Math.sin(this.elapsed * 2.1);
+      this.player.root.rotation.x = THREE.MathUtils.damp(this.player.root.rotation.x, 0.07 + breath * 0.02, 8, dt);
+      this.player.root.rotation.z = THREE.MathUtils.damp(this.player.root.rotation.z, 0, 8, dt);
+      this.player.head.rotation.x = THREE.MathUtils.damp(this.player.head.rotation.x, 0.14 + breath * 0.035, 8, dt);
+      this.player.head.rotation.y = Math.sin(this.elapsed * 0.9) * 0.06;
+      this.player.leftLeg.rotation.x = -0.1;
+      this.player.rightLeg.rotation.x = 0.1;
+      this.player.rightArm.rotation.x = THREE.MathUtils.damp(this.player.rightArm.rotation.x, -0.92 + breath * 0.03, 9, dt);
+      this.player.rightArm.rotation.z = THREE.MathUtils.damp(this.player.rightArm.rotation.z, -0.08, 9, dt);
+      this.player.leftArm.rotation.x = THREE.MathUtils.damp(this.player.leftArm.rotation.x, -0.78 + breath * 0.03, 9, dt);
+      this.player.leftArm.rotation.z = THREE.MathUtils.damp(this.player.leftArm.rotation.z, 0.28, 9, dt);
+      if (this.player.rodGroup) {
+        this.player.rodGroup.rotation.x = THREE.MathUtils.damp(this.player.rodGroup.rotation.x, Math.PI * 0.32, 9, dt);
+      }
+      if (this.player.rodMidPivot) {
+        this.player.rodMidPivot.rotation.x = THREE.MathUtils.damp(this.player.rodMidPivot.rotation.x, 0.06 + breath * 0.02, 10, dt);
+      }
+      if (this.player.rodTipPivot) {
+        this.player.rodTipPivot.rotation.x = THREE.MathUtils.damp(this.player.rodTipPivot.rotation.x, 0.1 + Math.sin(this.elapsed * 3.5) * 0.04, 10, dt);
+      }
+    } else if (this.fishingPhase === 'biting') {
+      // Sharp hookset alert reaction with violently trembling bent rod
       const tierForce =
         this.hookedTier === 'mythic'
-          ? 1.85
+          ? 1.55
           : this.hookedTier === 'legendary'
-            ? 1.55
+            ? 1.35
             : this.hookedTier === 'epic'
-              ? 1.3
+              ? 1.2
               : 1.0;
-      this.player.leftLeg.rotation.x = -0.18 * tierForce;
-      this.player.rightLeg.rotation.x = 0.18 * tierForce;
-      this.player.rightArm.rotation.x = -0.65 - 0.18 * tierForce + Math.sin(this.elapsed * 18 * tierForce) * 0.24;
-      this.player.leftArm.rotation.x = -0.45 - 0.12 * tierForce;
+      const tremor = Math.sin(this.elapsed * 26 * tierForce);
+      this.player.root.rotation.x = THREE.MathUtils.damp(this.player.root.rotation.x, -0.15, 14, dt);
+      this.player.root.rotation.z = Math.sin(this.elapsed * 14) * 0.05;
+      this.player.head.rotation.x = -0.12;
+      this.player.head.rotation.y = 0;
+      this.player.leftLeg.rotation.x = -0.26;
+      this.player.rightLeg.rotation.x = 0.26;
+      this.player.rightArm.rotation.x = -1.45 + tremor * 0.16 * tierForce;
+      this.player.rightArm.rotation.z = -0.12;
+      this.player.leftArm.rotation.x = -1.12 + tremor * 0.1;
+      this.player.leftArm.rotation.z = 0.28;
+      if (this.player.rodGroup) {
+        this.player.rodGroup.rotation.x = Math.PI * 0.25;
+      }
+      if (this.player.rodMidPivot) {
+        this.player.rodMidPivot.rotation.x = 0.34 * tierForce + tremor * 0.12;
+      }
+      if (this.player.rodTipPivot) {
+        this.player.rodTipPivot.rotation.x = 0.54 * tierForce + Math.cos(this.elapsed * 28) * 0.18;
+      }
+    } else if (this.fishingPhase === 'reeling') {
+      // Full-body tug-of-war: leaning back, pumping rod, left hand cranking spinning reel!
+      const tierForce =
+        this.hookedTier === 'mythic'
+          ? 1.65
+          : this.hookedTier === 'legendary'
+            ? 1.42
+            : this.hookedTier === 'epic'
+              ? 1.22
+              : 1.0;
+      const pullWave = Math.sin(this.elapsed * 5.2) * 0.16;
+      const struggleShake = Math.sin(this.elapsed * 22 * tierForce) * 0.07 * tierForce;
+
+      this.player.root.rotation.x = THREE.MathUtils.damp(
+        this.player.root.rotation.x,
+        -0.18 - 0.08 * tierForce + pullWave * 0.4,
+        12,
+        dt,
+      );
+      this.player.root.rotation.z = Math.sin(this.elapsed * 3.8) * 0.06 * tierForce;
+      this.player.head.rotation.x = -0.08 + pullWave * 0.2;
+      this.player.head.rotation.y = Math.sin(this.elapsed * 4.4) * 0.08;
+      this.player.leftLeg.rotation.x = -0.25 * tierForce;
+      this.player.rightLeg.rotation.x = 0.25 * tierForce;
+
+      this.player.rightArm.rotation.x = -1.26 + pullWave + struggleShake;
+      this.player.rightArm.rotation.z = -0.1;
+      this.player.leftArm.rotation.x = -0.92 + Math.cos(this.elapsed * 15) * 0.2;
+      this.player.leftArm.rotation.z = 0.34 + Math.sin(this.elapsed * 15) * 0.14;
+
+      if (this.player.reelCrank) {
+        this.player.reelCrank.rotation.x -= dt * 16 * tierForce;
+      }
+      if (this.player.rodGroup) {
+        this.player.rodGroup.rotation.x = THREE.MathUtils.damp(this.player.rodGroup.rotation.x, Math.PI * 0.22, 12, dt);
+      }
+      if (this.player.rodMidPivot) {
+        this.player.rodMidPivot.rotation.x = 0.38 * tierForce + Math.abs(pullWave) * 0.3 + struggleShake;
+      }
+      if (this.player.rodTipPivot) {
+        this.player.rodTipPivot.rotation.x = 0.56 * tierForce + Math.abs(pullWave) * 0.45 + struggleShake * 1.4;
+      }
     } else if (this.fishingPhase === 'caught') {
-      this.player.leftArm.rotation.x = -2.1 + Math.sin(this.elapsed * 6) * 0.15;
-      this.player.rightArm.rotation.x = -2.1 + Math.sin(this.elapsed * 6) * 0.15;
+      // Celebratory victory hop & raised arms admiring the trophy fish
+      const hopU = Math.min(1, this.fishingPhaseTimer / 0.55);
+      const hop = hopU < 1 ? Math.sin(hopU * Math.PI) * 0.45 : Math.abs(Math.sin(this.elapsed * 5.2)) * 0.08;
+      const baseGround = this.getGroundY(this.player.root.position.x, this.player.root.position.z);
+      this.player.root.position.y = baseGround + hop;
+      this.player.root.rotation.x = THREE.MathUtils.damp(this.player.root.rotation.x, 0, 12, dt);
+      this.player.root.rotation.z = THREE.MathUtils.damp(this.player.root.rotation.z, 0, 12, dt);
+      this.player.head.rotation.x = -0.25;
+      this.player.head.rotation.y = Math.sin(this.elapsed * 3) * 0.1;
+      this.player.leftLeg.rotation.x = Math.sin(this.elapsed * 8) * 0.12;
+      this.player.rightLeg.rotation.x = -Math.sin(this.elapsed * 8) * 0.12;
+      this.player.leftArm.rotation.x = -2.15 + Math.sin(this.elapsed * 8) * 0.16;
+      this.player.rightArm.rotation.x = -2.15 - Math.sin(this.elapsed * 8) * 0.16;
+      this.player.leftArm.rotation.z = 0.24;
+      this.player.rightArm.rotation.z = -0.24;
+      if (this.player.rodMidPivot) this.player.rodMidPivot.rotation.x = 0.08;
+      if (this.player.rodTipPivot) this.player.rodTipPivot.rotation.x = 0.12;
     } else if (this.cookingStage === 'intro') {
       if (this.potDropTimer > 0) {
         this.potDropTimer = Math.max(0, this.potDropTimer - dt);
@@ -2262,6 +2576,17 @@ export class TuvaluWorld {
       this.nearStation = next;
       this.callbacks.onNearStationChange?.(next);
     }
+
+    const canCast =
+      this.screenMode === 'playing' &&
+      this.zone === 'fishing' &&
+      this.cookingStage === 'none' &&
+      !this.boarding?.active &&
+      this.checkFishingCastSpot().valid;
+    if (canCast !== this.lastCanCast) {
+      this.lastCanCast = canCast;
+      this.callbacks.onCanCastChange?.(canCast);
+    }
   }
 
   private updateCamera(dt: number) {
@@ -2300,16 +2625,30 @@ export class TuvaluWorld {
         1.2,
         bz + Math.cos(this.boatYaw) * 5.0,
       );
+    } else if (this.zone === 'fishing' && this.fishingPhase !== 'idle') {
+      const px = this.player.root.position.x;
+      const py = this.player.root.position.y;
+      const pz = this.player.root.position.z;
+      const fx = Math.sin(this.player.root.rotation.y);
+      const fz = Math.cos(this.player.root.rotation.y);
+      const rx = fz;
+      const rz = -fx;
+
+      if (this.fishingPhase === 'caught') {
+        _camTargetPos.set(px + fx * 2.5 + rx * 4.8, py + 3.2, pz + fz * 2.5 + rz * 4.8);
+        _camTargetLook.set(px, py + 1.05, pz);
+      } else {
+        const bx = this.bobber.visible ? this.bobber.position.x : this.bobberBaseX;
+        const bz = this.bobber.visible ? this.bobber.position.z : this.bobberBaseZ;
+        _camTargetPos.set(px - fx * 4.6 + rx * 5.2, py + 4.4, pz - fz * 4.6 + rz * 5.2);
+        _camTargetLook.set(px * 0.58 + bx * 0.42, 1.05 + py * 0.25, pz * 0.58 + bz * 0.42);
+      }
     } else {
       const px = this.player.root.position.x;
       const py = this.player.root.position.y;
       const pz = this.player.root.position.z;
       _camTargetPos.set(px + 6.2, 7.6 + py * 0.35, pz + 9.4);
-      _camTargetLook.set(
-        px,
-        1.3 + py * 0.3,
-        pz + (this.fishingPhase !== 'idle' ? 2.6 : 0.3),
-      );
+      _camTargetLook.set(px, 1.3 + py * 0.3, pz + 0.3);
     }
 
     const dampSpeed = this.zone === 'sailing' ? 4.8 : 5.8;
@@ -2389,6 +2728,7 @@ export class TuvaluWorld {
       }
     });
     this.cookingParticles.dispose();
+    this.fishingEffects.dispose();
     this.textures.disposeAll();
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {

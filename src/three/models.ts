@@ -10,6 +10,9 @@ export interface CharacterRig {
   rightLeg: THREE.Group;
   head: THREE.Group;
   rodGroup?: THREE.Group;
+  rodMidPivot?: THREE.Group;
+  rodTipPivot?: THREE.Group;
+  reelCrank?: THREE.Group;
   rodTip?: THREE.Object3D;
 }
 
@@ -168,6 +171,9 @@ export function buildCharacterGroup(options: {
   root.add(leftArm, rightArm);
 
   let rodGroup: THREE.Group | undefined;
+  let rodMidPivot: THREE.Group | undefined;
+  let rodTipPivot: THREE.Group | undefined;
+  let reelCrank: THREE.Group | undefined;
   let rodTip: THREE.Object3D | undefined;
   if (options.withRod) {
     rodGroup = new THREE.Group();
@@ -179,27 +185,80 @@ export function buildCharacterGroup(options: {
       new THREE.MeshStandardMaterial({ color: 0x3b2314, roughness: 0.75 }),
     );
     handle.position.y = 0.14;
-    const reel = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.05, 0.05, 0.06, 12),
-      new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.85, roughness: 0.22 }),
-    );
+
+    const reelMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.85, roughness: 0.22 });
+    const reel = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.06, 12), reelMat);
     reel.rotation.z = Math.PI / 2;
     reel.position.set(0.04, 0.26, 0.04);
 
-    const shaft = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.008, 0.025, 2.3, 10),
-      new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.55, roughness: 0.35 }),
+    // Rotating reel crank arm + knob on left side of reel
+    reelCrank = new THREE.Group();
+    reelCrank.position.set(-0.02, 0.26, 0.04);
+    const crankArm = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.11, 0.018), reelMat);
+    crankArm.position.set(-0.01, 0.045, 0);
+    const crankKnob = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.018, 0.018, 0.045, 8),
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 }),
     );
-    shaft.position.y = 1.4;
-    shaft.castShadow = true;
+    crankKnob.rotation.z = Math.PI / 2;
+    crankKnob.position.set(-0.03, 0.095, 0);
+    reelCrank.add(crankArm, crankKnob);
+
+    const rodBlankMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.55, roughness: 0.35 });
+    const guideMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.85, roughness: 0.2 });
+
+    // Lower blank section (y = 0.28 -> 1.18)
+    const lowerShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.026, 0.9, 10), rodBlankMat);
+    lowerShaft.position.y = 0.73;
+    lowerShaft.castShadow = true;
+
+    const midGuide = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.005, 6, 12), guideMat);
+    midGuide.position.set(0, 1.16, 0.015);
+
+    // Mid flexing section pivoted at y = 1.18
+    rodMidPivot = new THREE.Group();
+    rodMidPivot.position.set(0, 1.18, 0);
+    const midShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.019, 0.76, 10), rodBlankMat);
+    midShaft.position.y = 0.38;
+    midShaft.castShadow = true;
+    const upperGuide = new THREE.Mesh(new THREE.TorusGeometry(0.02, 0.004, 6, 12), guideMat);
+    upperGuide.position.set(0, 0.74, 0.012);
+    rodMidPivot.add(midShaft, upperGuide);
+
+    // Upper whippy tip section pivoted at y = 0.76 of midPivot
+    rodTipPivot = new THREE.Group();
+    rodTipPivot.position.set(0, 0.76, 0);
+    const tipShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.013, 0.65, 8), rodBlankMat);
+    tipShaft.position.y = 0.325;
+    tipShaft.castShadow = true;
+    const tipAccent = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.007, 0.009, 0.14, 8),
+      new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.35, emissive: 0xea580c, emissiveIntensity: 0.25 }),
+    );
+    tipAccent.position.y = 0.58;
 
     rodTip = new THREE.Object3D();
-    rodTip.position.set(0, 2.55, 0);
-    rodGroup.add(handle, reel, shaft, rodTip);
+    rodTip.position.set(0, 0.65, 0);
+    rodTipPivot.add(tipShaft, tipAccent, rodTip);
+    rodMidPivot.add(rodTipPivot);
+
+    rodGroup.add(handle, reel, reelCrank, lowerShaft, midGuide, rodMidPivot);
     rightArm.add(rodGroup);
   }
 
-  return { root, leftArm, rightArm, leftLeg, rightLeg, head, rodGroup, rodTip };
+  return {
+    root,
+    leftArm,
+    rightArm,
+    leftLeg,
+    rightLeg,
+    head,
+    rodGroup,
+    rodMidPivot,
+    rodTipPivot,
+    reelCrank,
+    rodTip,
+  };
 }
 
 export function buildFishMesh(species: FishSpecies): THREE.Group {

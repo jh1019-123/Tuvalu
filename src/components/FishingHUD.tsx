@@ -225,7 +225,11 @@ export const FishingHUD: React.FC<FishingHUDProps> = ({
   const starText = '★'.repeat(diff.stars) + '☆'.repeat(5 - diff.stars);
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-16 sm:bottom-24 z-30 flex justify-center px-3 sm:px-4">
+    <div
+      className={`pointer-events-none fixed inset-x-0 z-30 flex justify-center px-3 sm:px-4 ${
+        phase === 'caught' ? 'bottom-2 sm:bottom-3' : 'bottom-10 sm:bottom-16'
+      }`}
+    >
       {phase === 'casting' || phase === 'waiting' ? (
         <div className="pointer-events-auto rounded-2xl border border-cyan-300/35 bg-[#072633]/92 px-5 py-3.5 text-center shadow-xl">
           <p className="text-sm font-bold text-cyan-100">
@@ -324,43 +328,45 @@ export const FishingHUD: React.FC<FishingHUDProps> = ({
       ) : null}
 
       {phase === 'caught' && lastCaught ? (
-        <div className="pointer-events-auto w-full max-w-md rounded-3xl border border-amber-300/50 bg-[#072633]/96 p-4 sm:p-5 shadow-2xl">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <span
-                className={`inline-block rounded-lg border px-2.5 py-0.5 text-xs font-extrabold ${FISH_TIERS[lastCaught.species.tier].bgClass} ${FISH_TIERS[lastCaught.species.tier].borderClass} ${FISH_TIERS[lastCaught.species.tier].textClass}`}
-              >
-                {FISH_TIERS[lastCaught.species.tier].labelKo} 등급 ({Math.round(FISH_TIERS[lastCaught.species.tier].probability * 100)}%)
-              </span>
-              <h3 className="mt-1.5 font-display text-xl sm:text-2xl font-extrabold text-white">
+        <div className="pointer-events-auto w-full max-w-sm rounded-2xl border border-amber-300/50 bg-[#072633]/94 px-3.5 py-3 shadow-2xl">
+          <div className="flex items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={`inline-block rounded-md border px-1.5 py-0.5 text-[10px] font-extrabold ${FISH_TIERS[lastCaught.species.tier].bgClass} ${FISH_TIERS[lastCaught.species.tier].borderClass} ${FISH_TIERS[lastCaught.species.tier].textClass}`}
+                >
+                  {FISH_TIERS[lastCaught.species.tier].labelKo} ({Math.round(FISH_TIERS[lastCaught.species.tier].probability * 100)}%)
+                </span>
+                <span className="text-[11px] font-medium text-teal-300 truncate">
+                  {lastCaught.species.nameTuvalu} · {lastCaught.weightKg.toFixed(1)}kg
+                </span>
+              </div>
+              <h3 className="mt-0.5 font-display text-lg font-extrabold text-white leading-tight truncate">
                 {lastCaught.species.nameKo}
               </h3>
-              <p className="text-xs font-medium text-teal-300">
-                투발루어: {lastCaught.species.nameTuvalu} · {lastCaught.weightKg.toFixed(1)}kg
-              </p>
             </div>
-            <div className="rounded-xl bg-amber-400/15 border border-amber-400/40 px-3 py-2 text-right">
-              <div className="text-[11px] font-bold text-amber-200">획득 머니</div>
-              <div className="tabular-nums text-lg font-black text-amber-300">+{lastCaught.coins} T$</div>
+            <div className="shrink-0 rounded-lg bg-amber-400/15 border border-amber-400/40 px-2.5 py-1 text-right">
+              <div className="text-[10px] font-bold text-amber-200 leading-none">획득</div>
+              <div className="tabular-nums text-sm font-black text-amber-300 leading-tight">+{lastCaught.coins} T$</div>
             </div>
           </div>
 
-          <p className="mt-3 rounded-xl bg-slate-900/65 p-3 text-xs sm:text-sm leading-relaxed text-slate-100">
+          <p className="mt-2 rounded-lg bg-slate-900/65 px-2.5 py-2 text-[11px] sm:text-xs leading-snug text-slate-100">
             {lastCaught.species.tuvaluFact}
           </p>
 
-          <div className="mt-2.5 flex items-center justify-between rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-3 py-2 text-[11px] font-bold text-emerald-200">
-            <span>신선도 100% (최상급)</span>
-            <span className="text-emerald-300/80">시간이 지나면 신선도가 하락하니 빨리 요리하세요!</span>
+          <div className="mt-1.5 flex items-center justify-between rounded-lg border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-1 text-[10px] font-bold text-emerald-200">
+            <span>신선도 100%</span>
+            <span className="text-emerald-300/80">시간이 지나면 하락하니 빨리 요리하세요</span>
           </div>
 
           {!catchUnlocked ? (
-            <div className="mt-3">
-              <div className="flex justify-between text-[11px] font-bold text-amber-200">
-                <span>물고기 설명 확인 중... (화면 전환 보호)</span>
+            <div className="mt-2">
+              <div className="flex justify-between text-[10px] font-bold text-amber-200">
+                <span>물고기 정보 확인 중...</span>
                 <span className="tabular-nums">{lockSecondsText}초</span>
               </div>
-              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+              <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-800">
                 <div
                   className="h-full bg-amber-400"
                   style={{ width: `${lockBarPct}%` }}
@@ -369,7 +375,7 @@ export const FishingHUD: React.FC<FishingHUDProps> = ({
             </div>
           ) : null}
 
-          <div className="mt-4 flex gap-2">
+          <div className="mt-2.5 flex gap-2">
             <button
               type="button"
               disabled={!catchUnlocked}
@@ -378,7 +384,7 @@ export const FishingHUD: React.FC<FishingHUDProps> = ({
                 onCloseCatch();
                 onCast();
               }}
-              className={`min-h-[44px] flex-1 rounded-xl py-2.5 text-sm font-extrabold transition-colors ${
+              className={`min-h-[38px] flex-1 rounded-xl py-2 text-xs sm:text-sm font-extrabold transition-colors ${
                 catchUnlocked
                   ? 'bg-amber-400 text-slate-950 hover:bg-amber-300 cursor-pointer'
                   : 'bg-slate-700 text-slate-400 cursor-not-allowed'
@@ -393,7 +399,7 @@ export const FishingHUD: React.FC<FishingHUDProps> = ({
                 if (!catchUnlocked) return;
                 onCloseCatch();
               }}
-              className={`min-h-[44px] rounded-xl border px-4 py-2.5 text-sm font-bold transition-colors ${
+              className={`min-h-[38px] rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-bold transition-colors ${
                 catchUnlocked
                   ? 'border-white/20 bg-slate-800/90 text-slate-100 hover:bg-slate-700 cursor-pointer'
                   : 'border-white/10 bg-slate-800/50 text-slate-500 cursor-not-allowed'

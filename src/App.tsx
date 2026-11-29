@@ -254,6 +254,7 @@ function GameApp() {
 
   // Fishing State
   const [fishingPhase, setFishingPhase] = useState<FishingPhase>('idle');
+  const [canCastFishing, setCanCastFishing] = useState(true);
   const [hookedSpecies, setHookedSpecies] = useState<FishSpecies | null>(null);
   const hookedSpeciesRef = useRef<FishSpecies | null>(null);
   const [lastCaught, setLastCaught] = useState<{
@@ -504,6 +505,11 @@ function GameApp() {
 
   const startFishing = useCallback(() => {
     if (fishingPhaseRef.current !== 'idle' || zoneRef.current !== 'fishing') return;
+    const castSpot = worldRef.current?.checkFishingCastSpot();
+    if (castSpot && !castSpot.valid) {
+      showToast(castSpot.reason ?? '땅 위에는 찌를 던질 수 없습니다! 물가로 이동해 바다를 향해 던지세요.');
+      return;
+    }
     if (biteTimerRef.current) clearTimeout(biteTimerRef.current);
     if (missTimerRef.current) clearTimeout(missTimerRef.current);
 
@@ -571,6 +577,9 @@ function GameApp() {
       },
       onNearStationChange: (st) => {
         setNearStation(st);
+      },
+      onCanCastChange: (canCast) => {
+        setCanCastFishing(canCast);
       },
       onSailingUpdate: (info) => {
         setSailingTelemetry(info);
@@ -1855,9 +1864,14 @@ function GameApp() {
                       <button
                         type="button"
                         onClick={startFishing}
-                        className="flex min-h-[44px] items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-400 to-teal-400 px-4 sm:px-5 py-2 text-sm font-black text-slate-950 shadow hover:from-cyan-300 hover:to-teal-300 active:scale-[0.98] cursor-pointer"
+                        className={`flex min-h-[44px] items-center gap-2 rounded-xl px-4 sm:px-5 py-2 text-sm font-black shadow active:scale-[0.98] cursor-pointer transition-colors ${
+                          canCastFishing
+                            ? 'bg-gradient-to-r from-cyan-400 to-teal-400 text-slate-950 hover:from-cyan-300 hover:to-teal-300'
+                            : 'border border-amber-300/45 bg-slate-800/90 text-amber-200 hover:bg-slate-700'
+                        }`}
                       >
-                        <Fish className="h-4 w-4" /> 낚싯대 던지기 (E)
+                        <Fish className="h-4 w-4" />{' '}
+                        {canCastFishing ? '낚싯대 던지기 (E)' : '바다를 향해 낚시 (E)'}
                       </button>
                       <button
                         type="button"
