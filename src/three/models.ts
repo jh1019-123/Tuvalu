@@ -1020,3 +1020,444 @@ export function buildGatherNodeGroup(colorHex: number): THREE.Group {
   return group;
 }
 
+export function buildFishCrateStackGroup(
+  textures: ProceduralTextureSet,
+  sampleFish: FishSpecies[],
+): THREE.Group {
+  const group = new THREE.Group();
+  const woodMat = new THREE.MeshStandardMaterial({
+    map: textures.woodPlank,
+    roughness: 0.86,
+    metalness: 0.02,
+  });
+  const darkWoodMat = new THREE.MeshStandardMaterial({
+    color: 0x5c3a21,
+    roughness: 0.88,
+  });
+  const ironMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    metalness: 0.78,
+    roughness: 0.34,
+  });
+  const iceMat = new THREE.MeshStandardMaterial({
+    color: 0xdbeafe,
+    roughness: 0.16,
+    metalness: 0.15,
+  });
+
+  // Wooden harbor pallet base
+  const pallet = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.1, 1.35), darkWoodMat);
+  pallet.position.y = 0.05;
+  pallet.castShadow = true;
+  pallet.receiveShadow = true;
+  group.add(pallet);
+
+  const makeCrate = (w: number, h: number, d: number, withIceAndFish: boolean) => {
+    const crate = new THREE.Group();
+    const bottom = new THREE.Mesh(new THREE.BoxGeometry(w, 0.06, d), woodMat);
+    bottom.position.y = 0.03;
+    crate.add(bottom);
+
+    // 4 slatted sides (only front/left cast shadow to reduce shadow draw calls)
+    const sideFB1 = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.06), woodMat);
+    sideFB1.position.set(0, h / 2, d / 2 - 0.03);
+    const sideFB2 = sideFB1.clone();
+    sideFB2.position.z = -d / 2 + 0.03;
+    const sideLR1 = new THREE.Mesh(new THREE.BoxGeometry(0.06, h, d - 0.08), woodMat);
+    sideLR1.position.set(w / 2 - 0.03, h / 2, 0);
+    const sideLR2 = sideLR1.clone();
+    sideLR2.position.x = -w / 2 + 0.03;
+    sideFB1.castShadow = true;
+    sideLR1.castShadow = true;
+    [sideFB1, sideFB2, sideLR1, sideLR2].forEach((m) => {
+      m.receiveShadow = true;
+      crate.add(m);
+    });
+
+    // Corner iron straps
+    [-1, 1].forEach((sx) => {
+      [-1, 1].forEach((sz) => {
+        const strap = new THREE.Mesh(new THREE.BoxGeometry(0.08, h + 0.02, 0.08), ironMat);
+        strap.position.set(sx * (w / 2 - 0.02), h / 2, sz * (d / 2 - 0.02));
+        crate.add(strap);
+      });
+    });
+
+    if (withIceAndFish) {
+      const iceBed = new THREE.Mesh(new THREE.BoxGeometry(w - 0.14, 0.1, d - 0.14), iceMat);
+      iceBed.position.y = h * 0.62;
+      crate.add(iceBed);
+
+      sampleFish.slice(0, 2).forEach((sp, idx) => {
+        const fMesh = buildFishMesh(sp);
+        fMesh.scale.multiplyScalar(0.45);
+        fMesh.rotation.set(Math.PI / 2, 0.4 + idx * 0.9, 0.25);
+        fMesh.position.set((idx - 0.5) * 0.26, h * 0.78, (idx - 0.5) * 0.1);
+        fMesh.traverse((child) => {
+          child.castShadow = false;
+        });
+        crate.add(fMesh);
+      });
+    } else {
+      const lid = new THREE.Mesh(new THREE.BoxGeometry(w + 0.04, 0.06, d + 0.04), woodMat);
+      lid.position.y = h + 0.03;
+      crate.add(lid);
+    }
+
+    return crate;
+  };
+
+  // Bottom crates
+  const c1 = makeCrate(0.84, 0.48, 0.66, false);
+  c1.position.set(-0.36, 0.1, 0.12);
+  c1.rotation.y = 0.08;
+  const c2 = makeCrate(0.76, 0.44, 0.62, true);
+  c2.position.set(0.44, 0.1, -0.14);
+  c2.rotation.y = -0.18;
+  // Top stacked open fish crate
+  const c3 = makeCrate(0.72, 0.4, 0.58, true);
+  c3.position.set(-0.28, 0.62, 0.1);
+  c3.rotation.y = -0.12;
+
+  // Coiled mooring rope beside crates
+  const ropeMat = new THREE.MeshStandardMaterial({ color: 0xd4a359, roughness: 0.92 });
+  for (let r = 0; r < 3; r++) {
+    const coil = new THREE.Mesh(new THREE.TorusGeometry(0.22 - r * 0.03, 0.035, 6, 16), ropeMat);
+    coil.rotation.x = Math.PI / 2;
+    coil.position.set(0.55, 0.13 + r * 0.055, 0.42);
+    group.add(coil);
+  }
+
+  group.add(c1, c2, c3);
+  return group;
+}
+
+export function buildCoastalBoulderCluster(variant = 0): THREE.Group {
+  const group = new THREE.Group();
+  const stoneMat = new THREE.MeshStandardMaterial({
+    color: variant % 2 === 0 ? 0x64748b : 0x78716c,
+    roughness: 0.9,
+    metalness: 0.04,
+  });
+  const mossMat = new THREE.MeshStandardMaterial({
+    color: 0x15803d,
+    roughness: 0.85,
+  });
+
+  const mainRock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.78, 1), stoneMat);
+  mainRock.scale.set(1.25, 0.82, 1.05);
+  mainRock.position.set(0, 0.42, 0);
+  mainRock.rotation.set(variant * 0.5, variant * 1.1, 0.15);
+  mainRock.castShadow = true;
+  mainRock.receiveShadow = true;
+
+  const sideRockA = new THREE.Mesh(new THREE.DodecahedronGeometry(0.46, 0), stoneMat);
+  sideRockA.scale.set(1.1, 0.78, 1.2);
+  sideRockA.position.set(0.68, 0.24, 0.34);
+  sideRockA.rotation.set(0.3, variant + 0.9, -0.2);
+
+  const sideRockB = new THREE.Mesh(new THREE.DodecahedronGeometry(0.36, 0), stoneMat);
+  sideRockB.position.set(-0.58, 0.18, -0.28);
+  sideRockB.rotation.set(-0.2, variant * 1.7, 0.3);
+
+  const mossCap = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32, 0), mossMat);
+  mossCap.scale.set(1.3, 0.45, 1.1);
+  mossCap.position.set(0.1, 0.84, 0.08);
+
+  group.add(mainRock, sideRockA, sideRockB, mossCap);
+  return group;
+}
+
+export function buildWoodenBenchGroup(textures: ProceduralTextureSet): THREE.Group {
+  const group = new THREE.Group();
+  const woodMat = new THREE.MeshStandardMaterial({
+    map: textures.woodPlank,
+    roughness: 0.82,
+    metalness: 0.02,
+  });
+  const frameMat = new THREE.MeshStandardMaterial({
+    color: 0x451a03,
+    roughness: 0.88,
+  });
+  const cushionMat = new THREE.MeshStandardMaterial({
+    color: 0x0d9488,
+    roughness: 0.78,
+  });
+
+  // 4 sturdy bench legs
+  [-0.82, 0.82].forEach((lx) => {
+    [-0.24, 0.24].forEach((lz) => {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.46, 0.1), frameMat);
+      leg.position.set(lx, 0.23, lz);
+      leg.castShadow = true;
+      group.add(leg);
+    });
+    // Side armrest support
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.58), woodMat);
+    arm.position.set(lx, 0.7, 0);
+    arm.castShadow = true;
+    const armPost = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.26, 0.08), frameMat);
+    armPost.position.set(lx, 0.57, 0.22);
+    group.add(arm, armPost);
+  });
+
+  // Slatted seat planks
+  [-0.14, 0, 0.14].forEach((sz) => {
+    const plank = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.06, 0.12), woodMat);
+    plank.position.set(0, 0.47, sz);
+    plank.castShadow = true;
+    plank.receiveShadow = true;
+    group.add(plank);
+  });
+
+  // Slatted backrest
+  [-0.24, 0.24].forEach((rx) => {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.58, 0.08), frameMat);
+    post.position.set(rx * 3.3, 0.74, -0.24);
+    post.rotation.x = -0.14;
+    group.add(post);
+  });
+  [0.68, 0.88].forEach((ry) => {
+    const backPlank = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.12, 0.06), woodMat);
+    backPlank.position.set(0, ry, -0.26);
+    backPlank.rotation.x = -0.14;
+    backPlank.castShadow = true;
+    group.add(backPlank);
+  });
+
+  // Woven tropical seat cushion
+  const cushion = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.06, 0.36), cushionMat);
+  cushion.position.set(-0.4, 0.53, 0.02);
+  group.add(cushion);
+
+  return group;
+}
+
+export function buildLookoutLightTowerGroup(textures: ProceduralTextureSet): {
+  group: THREE.Group;
+  beaconHead: THREE.Group;
+} {
+  const group = new THREE.Group();
+
+  const stoneMat = new THREE.MeshStandardMaterial({
+    map: textures.coralStone,
+    roughness: 0.9,
+  });
+  const timberMat = new THREE.MeshStandardMaterial({
+    map: textures.woodPlank,
+    roughness: 0.82,
+    metalness: 0.04,
+  });
+  const roofMat = new THREE.MeshStandardMaterial({
+    map: textures.thatchWeave,
+    roughness: 0.92,
+  });
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    metalness: 0.78,
+    roughness: 0.25,
+  });
+
+  // 1. Coral-stone base plinth
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.62, 0.55, 8), stoneMat);
+  base.position.y = 0.275;
+  base.castShadow = true;
+  base.receiveShadow = true;
+  group.add(base);
+
+  // 2. 4 angled heavy timber tower legs + cross-bracing up to y = 3.75
+  const legOffsets: [number, number][] = [
+    [-0.78, -0.78],
+    [0.78, -0.78],
+    [0.78, 0.78],
+    [-0.78, 0.78],
+  ];
+  legOffsets.forEach(([lx, lz]) => {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 3.4, 8), timberMat);
+    leg.position.set(lx * 0.85, 2.15, lz * 0.85);
+    leg.rotation.z = lx > 0 ? 0.08 : -0.08;
+    leg.rotation.x = lz > 0 ? -0.08 : 0.08;
+    leg.castShadow = true;
+    group.add(leg);
+  });
+
+  // Mid bracing ring
+  const midDeck = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.14, 1.72), timberMat);
+  midDeck.position.y = 2.05;
+  midDeck.castShadow = true;
+  group.add(midDeck);
+
+  // 3. Elevated observation platform + safety railings
+  const topDeck = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 1.42, 0.22, 8), timberMat);
+  topDeck.position.y = 3.85;
+  topDeck.castShadow = true;
+  topDeck.receiveShadow = true;
+  group.add(topDeck);
+
+  const railRing = new THREE.Mesh(new THREE.TorusGeometry(1.42, 0.055, 6, 16), timberMat);
+  railRing.rotation.x = Math.PI / 2;
+  railRing.position.y = 4.65;
+  group.add(railRing);
+
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.82, 6), timberMat);
+    post.position.set(Math.cos(a) * 1.42, 4.26, Math.sin(a) * 1.42);
+    group.add(post);
+  }
+
+  // Front wooden access ladder
+  [-0.22, 0.22].forEach((lx) => {
+    const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 3.6, 6), timberMat);
+    rail.position.set(lx, 2.05, 1.15);
+    rail.rotation.x = -0.18;
+    group.add(rail);
+  });
+  for (let r = 0; r < 7; r++) {
+    const rung = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.48, 6), timberMat);
+    rung.rotation.z = Math.PI / 2;
+    rung.position.set(0, 0.65 + r * 0.48, 1.38 - r * 0.085);
+    group.add(rung);
+  }
+
+  // 4. Lantern room + rotating spotlight beacon + thatched cupola roof
+  const lanternGlass = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.62, 0.62, 0.95, 10),
+    new THREE.MeshStandardMaterial({
+      color: 0xe0f2fe,
+      roughness: 0.15,
+      metalness: 0.15,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    }),
+  );
+  lanternGlass.position.y = 4.42;
+  group.add(lanternGlass);
+
+  const lanternRoof = new THREE.Mesh(new THREE.ConeGeometry(1.18, 0.92, 8), roofMat);
+  lanternRoof.position.y = 5.3;
+  lanternRoof.castShadow = true;
+  const finial = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), brassMat);
+  finial.position.y = 5.84;
+  group.add(lanternRoof, finial);
+
+  // Rotating Beacon Head + Translucent Volumetric Searchlight Cone
+  const beaconHead = new THREE.Group();
+  beaconHead.position.set(0, 4.45, 0);
+
+  const coreBulb = new THREE.Mesh(
+    new THREE.SphereGeometry(0.32, 10, 10),
+    new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xfbbf24,
+      emissiveIntensity: 2.4,
+      roughness: 0.15,
+    }),
+  );
+  beaconHead.add(coreBulb);
+
+  const beamGeo = new THREE.ConeGeometry(1.55, 8.5, 14, 1, true);
+  beamGeo.translate(0, -4.25, 0);
+  beamGeo.rotateX(Math.PI / 2);
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0xfef08a,
+    transparent: true,
+    opacity: 0.14,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const beam = new THREE.Mesh(beamGeo, beamMat);
+  beam.rotation.x = 0.2;
+  beaconHead.add(beam);
+
+  group.add(beaconHead);
+
+  return { group, beaconHead };
+}
+
+export function buildSeaStackGroup(scale = 1.0, withBeacon = false): {
+  group: THREE.Group;
+  foamRing: THREE.Mesh;
+} {
+  const group = new THREE.Group();
+  const stoneMat = new THREE.MeshStandardMaterial({
+    color: 0x57534e,
+    roughness: 0.92,
+    metalness: 0.04,
+  });
+  const wetStoneMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    roughness: 0.42,
+    metalness: 0.08,
+  });
+  const mossMat = new THREE.MeshStandardMaterial({
+    color: 0x16a34a,
+    roughness: 0.88,
+  });
+
+  // Submerged reef shelf
+  const shelf = new THREE.Mesh(new THREE.CylinderGeometry(1.65 * scale, 2.4 * scale, 1.2, 10), wetStoneMat);
+  shelf.position.y = -0.35;
+  group.add(shelf);
+
+  // Main jagged spire
+  const spire = new THREE.Mesh(new THREE.DodecahedronGeometry(1.25 * scale, 1), stoneMat);
+  spire.scale.set(1.05, 1.85, 0.95);
+  spire.position.set(0, 1.05 * scale, 0);
+  spire.rotation.set(0.12, scale * 1.4, -0.08);
+  spire.castShadow = true;
+  spire.receiveShadow = true;
+  group.add(spire);
+
+  // Secondary shoulder crag
+  const crag = new THREE.Mesh(new THREE.DodecahedronGeometry(0.8 * scale, 0), stoneMat);
+  crag.scale.set(1.15, 1.25, 0.9);
+  crag.position.set(0.95 * scale, 0.55 * scale, 0.45 * scale);
+  crag.rotation.set(-0.2, 0.8, 0.25);
+  group.add(crag);
+
+  // Lush sea-grass tuft on upper ledge
+  const tuft = new THREE.Mesh(new THREE.DodecahedronGeometry(0.42 * scale, 0), mossMat);
+  tuft.scale.set(1.4, 0.5, 1.2);
+  tuft.position.set(-0.15 * scale, 2.1 * scale, 0.1 * scale);
+  group.add(tuft);
+
+  if (withBeacon) {
+    const post = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.06, 0.08, 1.1, 6),
+      new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.85 }),
+    );
+    post.position.set(0.1 * scale, 2.55 * scale, 0);
+    const buoyLight = new THREE.Mesh(
+      new THREE.SphereGeometry(0.16, 10, 10),
+      new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0ea5e9,
+        emissiveIntensity: 1.6,
+        roughness: 0.2,
+      }),
+    );
+    buoyLight.position.set(0.1 * scale, 3.15 * scale, 0);
+    group.add(post, buoyLight);
+  }
+
+  // White surf foam collar at waterline
+  const foamRing = new THREE.Mesh(
+    new THREE.TorusGeometry(1.62 * scale, 0.14 * scale, 6, 22),
+    new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+    }),
+  );
+  foamRing.rotation.x = Math.PI / 2;
+  foamRing.position.y = 0.08;
+  group.add(foamRing);
+
+  return { group, foamRing };
+}
+
+

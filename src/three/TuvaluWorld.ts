@@ -21,11 +21,16 @@ import {
   buildBoatDockGroup,
   buildBoatGroup,
   buildCharacterGroup,
+  buildCoastalBoulderCluster,
+  buildFishCrateStackGroup,
   buildFishMesh,
   buildGatherNodeGroup,
   buildKitchenFaleGroup,
+  buildLookoutLightTowerGroup,
   buildPalmTreeGroup,
   buildPierGroup,
+  buildSeaStackGroup,
+  buildWoodenBenchGroup,
   CharacterRig,
   KitchenBuildingRefs,
 } from './models';
@@ -106,6 +111,24 @@ export class TuvaluWorld {
   }[] = [];
   private gatherCooldownActive: Record<string, boolean> = {};
   private ambientFishes: { group: THREE.Group; angle: number; radius: number; speed: number; depth: number }[] = [];
+  private lookoutBeaconHead: THREE.Group | null = null;
+  private seaFoamRings: THREE.Mesh[] = [];
+  private seaStackColliders: { x: number; z: number; r: number }[] = [];
+  private islandPropColliders: { x: number; z: number; r: number }[] = [];
+  private jumpingFishes: {
+    group: THREE.Group;
+    startX: number;
+    startZ: number;
+    endX: number;
+    endZ: number;
+    phase: 'wait' | 'leap';
+    timer: number;
+    waitDur: number;
+    leapDur: number;
+    peakY: number;
+    exitSplashed: boolean;
+    enterSplashed: boolean;
+  }[] = [];
 
   // Boat, Boarding & Sailing state
   private boat: { root: THREE.Group; seatAnchor: THREE.Object3D };
@@ -169,13 +192,24 @@ export class TuvaluWorld {
   private cookingStage: CookingStage = 'none';
   private heatLevel = 0.5;
   private cameraLookCurrent = new THREE.Vector3(0, 1.4, 2);
+  private cameraOrbitYaw = 0;
+  private cameraOrbitPitch = 0;
+  private cameraDrag: {
+    pointerId: number;
+    lastX: number;
+    lastY: number;
+    totalDist: number;
+    allowOrbit: boolean;
+  } | null = null;
   private shakeIntensity = 0;
   private nearStation: string | null = null;
   private lastCanCast = true;
+  private stationCheckTimer = 0;
 
   // Dynamic Weather & Judge Evaluation Animation
   private hemiLight!: THREE.HemisphereLight;
   private sunLight!: THREE.DirectionalLight;
+  private kitchenFillLight!: THREE.PointLight;
   private currentWeather: WeatherId = 'sunny';
   private weatherWindStrength = 1.0;
   private skyTargetColor = new THREE.Color(0x7be0ef);
@@ -225,11 +259,12 @@ export class TuvaluWorld {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.pixelRatio = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2);
+    this.pixelRatio = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5);
     this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -374,8 +409,9 @@ export class TuvaluWorld {
     const sun = this.sunLight;
     sun.position.set(22, 34, 18);
     sun.castShadow = true;
-    sun.shadow.mapSize.width = 1024;
-    sun.shadow.mapSize.height = 1024;
+    const shadowRes = window.innerWidth < 768 ? 768 : 1024;
+    sun.shadow.mapSize.width = shadowRes;
+    sun.shadow.mapSize.height = shadowRes;
     const d = 32;
     sun.shadow.camera.left = -d;
     sun.shadow.camera.right = d;
@@ -391,9 +427,10 @@ export class TuvaluWorld {
     rim.position.set(-18, 12, -20);
     this.scene.add(rim);
 
-    const kitchenFill = new THREE.PointLight(0xffedd5, 1.4, 16, 1.2);
-    kitchenFill.position.set(0, 4.2, -8.5);
-    this.scene.add(kitchenFill);
+    this.kitchenFillLight = new THREE.PointLight(0xffedd5, 1.4, 16, 1.2);
+    this.kitchenFillLight.position.set(0, 4.2, -8.5);
+    this.kitchenFillLight.visible = false;
+    this.scene.add(this.kitchenFillLight);
 
     // Lightweight pooled 3D rain streak system for Tropical Squall weather
     const posArr = new Float32Array(this.rainCount * 6);
@@ -424,17 +461,16 @@ export class TuvaluWorld {
   }
 
   private buildEnvironment() {
-    // 1. Wide Animated Turquoise Lagoon Ocean (560x560)
-    const oceanGeo = new THREE.PlaneGeometry(560, 560, 96, 96);
+    // 1. Wide Animated Turquoise Lagoon Ocean (560x560) - lightweight MeshStandardMaterial for smooth 60fps
+    const oceanGeo = new THREE.PlaneGeometry(560, 560, 56, 56);
     oceanGeo.rotateX(-Math.PI / 2);
-    const oceanMat = new THREE.MeshPhysicalMaterial({
+    const oceanMat = new THREE.MeshStandardMaterial({
       color: 0x06b6d4,
       roughness: 0.16,
-      metalness: 0.08,
-      clearcoat: 0.9,
-      clearcoatRoughness: 0.12,
+      metalness: 0.18,
+      envMapIntensity: 1.25,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.9,
     });
     oceanMat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.waterUniforms.uTime;
@@ -451,7 +487,7 @@ export class TuvaluWorld {
     };
     const ocean = new THREE.Mesh(oceanGeo, oceanMat);
     ocean.position.y = 0;
-    ocean.receiveShadow = true;
+    ocean.receiveShadow = false;
     this.scene.add(ocean);
 
     // 2. Sandy Seabed underneath shallow translucent lagoon
@@ -561,6 +597,9 @@ export class TuvaluWorld {
       const sp = FISH_CATALOG[i % FISH_CATALOG.length];
       const fMesh = buildFishMesh(sp);
       fMesh.scale.multiplyScalar(0.75);
+      fMesh.traverse((child) => {
+        child.castShadow = false;
+      });
       this.scene.add(fMesh);
       this.ambientFishes.push({
         group: fMesh,
@@ -570,6 +609,114 @@ export class TuvaluWorld {
         depth: -0.45 - (i % 3) * 0.2,
       });
     }
+
+    // 9. Funafuti Island Props (well-spaced across North-West, South Pier, East Dock, South-East Overlook & Coast)
+    const tower = buildLookoutLightTowerGroup(this.textures);
+    tower.group.position.set(-15.5, 0.45, -18.5);
+    tower.group.rotation.y = 0.55;
+    this.scene.add(tower.group);
+    this.lookoutBeaconHead = tower.beaconHead;
+    this.islandPropColliders.push({ x: -15.5, z: -18.5, r: 1.65 });
+
+    const cratePlacements: { x: number; z: number; rot: number; offset: number }[] = [
+      { x: -4.2, z: 1.2, rot: -0.42, offset: 3 },
+      { x: 17.8, z: -3.2, rot: -0.82, offset: 5 },
+    ];
+    cratePlacements.forEach((cp) => {
+      const sample = [
+        FISH_CATALOG[cp.offset % FISH_CATALOG.length],
+        FISH_CATALOG[(cp.offset + 2) % FISH_CATALOG.length],
+        FISH_CATALOG[(cp.offset + 4) % FISH_CATALOG.length],
+      ];
+      const crates = buildFishCrateStackGroup(this.textures, sample);
+      crates.position.set(cp.x, 0.45, cp.z);
+      crates.rotation.y = cp.rot;
+      this.scene.add(crates);
+      this.islandPropColliders.push({ x: cp.x, z: cp.z, r: 1.1 });
+    });
+
+    const benchPlacements: { x: number; z: number; rot: number }[] = [
+      { x: 9.2, z: 0.4, rot: -0.28 },
+    ];
+    benchPlacements.forEach((bp) => {
+      const bench = buildWoodenBenchGroup(this.textures);
+      bench.position.set(bp.x, 0.45, bp.z);
+      bench.rotation.y = bp.rot;
+      this.scene.add(bench);
+      this.islandPropColliders.push({ x: bp.x, z: bp.z, r: 1.0 });
+    });
+
+    const boulderPlacements: { x: number; z: number; rot: number; scale: number; variant: number }[] = [
+      { x: 12.5, z: -22.0, rot: 1.7, scale: 1.15, variant: 1 },
+      { x: -19.5, z: -9.5, rot: 0.8, scale: 1.1, variant: 2 },
+      { x: 0.5, z: -26.2, rot: -0.6, scale: 1.05, variant: 0 },
+    ];
+    boulderPlacements.forEach((rp) => {
+      const cluster = buildCoastalBoulderCluster(rp.variant);
+      cluster.position.set(rp.x, 0.45, rp.z);
+      cluster.rotation.y = rp.rot;
+      cluster.scale.setScalar(rp.scale);
+      this.scene.add(cluster);
+      this.islandPropColliders.push({ x: rp.x, z: rp.z, r: 1.05 * rp.scale });
+    });
+
+    // 10. Emergent Sea Stacks & Reef Outcrops in the Lagoon
+    const seaStackSpecs: { x: number; z: number; scale: number; beacon: boolean; r: number; rot: number }[] = [
+      { x: -16, z: 14, scale: 1.15, beacon: false, r: 2.5, rot: 0.4 },
+      { x: -24, z: 4, scale: 0.95, beacon: false, r: 2.1, rot: 1.6 },
+      { x: -31, z: 20, scale: 1.4, beacon: true, r: 2.9, rot: 2.3 },
+      { x: 18, z: 16, scale: 1.25, beacon: true, r: 2.7, rot: -0.9 },
+      { x: 27, z: 11, scale: 1.0, beacon: false, r: 2.2, rot: 1.1 },
+      { x: 11, z: 27, scale: 1.35, beacon: false, r: 2.8, rot: 2.8 },
+      { x: -28, z: -32, scale: 1.5, beacon: false, r: 3.1, rot: 0.2 },
+      { x: 26, z: -34, scale: 1.35, beacon: true, r: 2.8, rot: -1.4 },
+      { x: -43, z: -12, scale: 1.6, beacon: false, r: 3.3, rot: 2.1 },
+    ];
+    seaStackSpecs.forEach((ss) => {
+      const stack = buildSeaStackGroup(ss.scale, ss.beacon);
+      stack.group.position.set(ss.x, 0, ss.z);
+      stack.group.rotation.y = ss.rot;
+      this.scene.add(stack.group);
+      this.seaFoamRings.push(stack.foamRing);
+      this.seaStackColliders.push({ x: ss.x, z: ss.z, r: ss.r });
+    });
+
+    // 11. Animated Leaping Ocean Fish arcing in and out of the Lagoon
+    const jumpSpecs: { sx: number; sz: number; ex: number; ez: number; peakY: number; fishIdx: number; delay: number }[] = [
+      { sx: -7.5, sz: 15.5, ex: -11.2, ez: 18.4, peakY: 1.9, fishIdx: 0, delay: 0.4 },
+      { sx: 8.0, sz: 16.5, ex: 11.8, ez: 13.8, peakY: 2.1, fishIdx: 2, delay: 1.3 },
+      { sx: -3.5, sz: 21.5, ex: 1.5, ez: 23.2, peakY: 2.3, fishIdx: 4, delay: 2.1 },
+      { sx: -14.0, sz: 9.5, ex: -18.5, ez: 11.2, peakY: 1.85, fishIdx: 1, delay: 0.9 },
+      { sx: 14.5, sz: 10.5, ex: 19.2, ez: 12.2, peakY: 2.0, fishIdx: 3, delay: 2.8 },
+      { sx: 25.5, sz: 1.5, ex: 29.8, ez: 3.5, peakY: 1.95, fishIdx: 5, delay: 1.7 },
+      { sx: 27.5, sz: -12.5, ex: 31.8, ez: -15.0, peakY: 2.1, fishIdx: 6, delay: 3.2 },
+      { sx: -20.5, sz: 17.5, ex: -24.2, ez: 14.5, peakY: 2.2, fishIdx: 7, delay: 0.6 },
+      { sx: 22.5, sz: 19.0, ex: 25.8, ez: 16.2, peakY: 2.0, fishIdx: 2, delay: 2.4 },
+      { sx: 22.0, sz: -28.0, ex: 26.2, ez: -25.0, peakY: 2.35, fishIdx: 8, delay: 1.9 },
+    ];
+    jumpSpecs.forEach((js, idx) => {
+      const sp = FISH_CATALOG[js.fishIdx % FISH_CATALOG.length];
+      const fMesh = buildFishMesh(sp);
+      fMesh.scale.multiplyScalar(0.95);
+      fMesh.rotation.order = 'YXZ';
+      fMesh.position.set(js.sx, -0.7, js.sz);
+      fMesh.visible = false;
+      this.scene.add(fMesh);
+      this.jumpingFishes.push({
+        group: fMesh,
+        startX: js.sx,
+        startZ: js.sz,
+        endX: js.ex,
+        endZ: js.ez,
+        phase: 'wait',
+        timer: js.delay,
+        waitDur: 1.6 + (idx % 4) * 0.7,
+        leapDur: 1.15 + (idx % 3) * 0.14,
+        peakY: js.peakY,
+        exitSplashed: false,
+        enterSplashed: false,
+      });
+    });
   }
 
   private buildOuterIslands() {
@@ -967,7 +1114,12 @@ export class TuvaluWorld {
     // 4. Moored boat hull
     if (Math.hypot(x - this.boat.root.position.x, z - this.boat.root.position.z) < 2.35) return false;
 
-    // 5. Outer islands & return docks
+    // 5. Emergent sea stacks in lagoon
+    for (const ss of this.seaStackColliders) {
+      if (Math.hypot(x - ss.x, z - ss.z) <= ss.r + 0.45) return false;
+    }
+
+    // 6. Outer islands & return docks
     for (const isl of OUTER_ISLANDS) {
       const dx = x - isl.position.x;
       const dz = z - isl.position.z;
@@ -1419,6 +1571,14 @@ export class TuvaluWorld {
   // --- Events ---
   private onKeyDown = (e: KeyboardEvent) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    if (
+      e.code === 'ArrowUp' ||
+      e.code === 'ArrowDown' ||
+      e.code === 'ArrowLeft' ||
+      e.code === 'ArrowRight'
+    ) {
+      e.preventDefault();
+    }
     this.heldKeys.add(e.code);
   };
 
@@ -1428,6 +1588,7 @@ export class TuvaluWorld {
 
   private onBlur = () => {
     this.heldKeys.clear();
+    this.cameraDrag = null;
   };
 
   private onResize = () => {
@@ -1436,16 +1597,16 @@ export class TuvaluWorld {
     const h = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.pixelRatio = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2);
+    this.pixelRatio = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5);
     this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(w, h);
   };
 
-  private onPointerDown = (e: PointerEvent) => {
+  private handleCanvasTap(clientX: number, clientY: number) {
     if (this.screenMode !== 'playing' || this.cookingStage !== 'none' || this.boarding?.active) return;
     const rect = this.renderer.domElement.getBoundingClientRect();
-    _rayMouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-    _rayMouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    _rayMouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    _rayMouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(_rayMouse, this.camera);
     const meshes = this.clickTargets.map((t) => t.object);
     const hits = this.raycaster.intersectObjects(meshes, true);
@@ -1455,6 +1616,64 @@ export class TuvaluWorld {
       if (match) {
         this.callbacks.onStationClick?.(match.action);
       }
+    }
+  }
+
+  private onPointerDown = (e: PointerEvent) => {
+    if (this.screenMode !== 'playing' || this.cookingStage !== 'none' || this.boarding?.active) return;
+    if (this.cameraDrag) return;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const localX = e.clientX - rect.left;
+    const allowOrbit = e.pointerType !== 'touch' || localX >= rect.width * 0.42;
+    this.cameraDrag = {
+      pointerId: e.pointerId,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      totalDist: 0,
+      allowOrbit,
+    };
+    if (allowOrbit) {
+      try {
+        this.renderer.domElement.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if pointer capture is unavailable
+      }
+    }
+  };
+
+  private onPointerMove = (e: PointerEvent) => {
+    if (!this.cameraDrag || this.cameraDrag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - this.cameraDrag.lastX;
+    const dy = e.clientY - this.cameraDrag.lastY;
+    this.cameraDrag.lastX = e.clientX;
+    this.cameraDrag.lastY = e.clientY;
+    this.cameraDrag.totalDist += Math.hypot(dx, dy);
+
+    if (this.cameraDrag.allowOrbit && this.screenMode === 'playing' && this.cookingStage === 'none') {
+      this.cameraOrbitYaw -= dx * 0.0068;
+      this.cameraOrbitPitch = THREE.MathUtils.clamp(this.cameraOrbitPitch + dy * 0.0048, -0.36, 0.62);
+    }
+  };
+
+  private onPointerUp = (e: PointerEvent) => {
+    if (!this.cameraDrag || this.cameraDrag.pointerId !== e.pointerId) return;
+    const wasTap = this.cameraDrag.totalDist < 10;
+    this.cameraDrag = null;
+    try {
+      if (this.renderer.domElement.hasPointerCapture(e.pointerId)) {
+        this.renderer.domElement.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    if (wasTap) {
+      this.handleCanvasTap(e.clientX, e.clientY);
+    }
+  };
+
+  private onPointerCancel = (e: PointerEvent) => {
+    if (this.cameraDrag && this.cameraDrag.pointerId === e.pointerId) {
+      this.cameraDrag = null;
     }
   };
 
@@ -1473,6 +1692,9 @@ export class TuvaluWorld {
     window.addEventListener('blur', this.onBlur);
     window.addEventListener('resize', this.onResize);
     this.renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
+    this.renderer.domElement.addEventListener('pointermove', this.onPointerMove);
+    this.renderer.domElement.addEventListener('pointerup', this.onPointerUp);
+    this.renderer.domElement.addEventListener('pointercancel', this.onPointerCancel);
   }
 
   private getGroundY(x: number, z: number): number {
@@ -1554,33 +1776,117 @@ export class TuvaluWorld {
       this.rainLines.geometry.attributes.position.needsUpdate = true;
     }
 
-    // Palm tree breeze (amplified during Gale / Squall)
-    const windFreq = 0.9 * (0.85 + this.weatherWindStrength * 0.45);
-    const windAmp = 0.035 * this.weatherWindStrength;
-    for (let i = 0; i < this.palmTrees.length; i++) {
-      this.palmTrees[i].rotation.z = Math.sin(this.elapsed * windFreq + i) * windAmp;
-    }
+    if (this.cookingStage === 'none') {
+      // Palm tree breeze (amplified during Gale / Squall)
+      const windFreq = 0.9 * (0.85 + this.weatherWindStrength * 0.45);
+      const windAmp = 0.035 * this.weatherWindStrength;
+      for (let i = 0; i < this.palmTrees.length; i++) {
+        this.palmTrees[i].rotation.z = Math.sin(this.elapsed * windFreq + i) * windAmp;
+      }
 
-    // Gather node crystal gentle rotation (paused/slower when on cooldown)
-    for (let i = 0; i < this.gatherNodes.length; i++) {
-      const gn = this.gatherNodes[i];
-      const onCd = Boolean(this.gatherCooldownActive[gn.ingredientId]);
-      gn.group.rotation.y += dt * (onCd ? 0.15 : 0.95);
-    }
+      // Gather node crystal gentle rotation (only when visiting outer islands)
+      if (this.zone === 'island') {
+        for (let i = 0; i < this.gatherNodes.length; i++) {
+          const gn = this.gatherNodes[i];
+          const onCd = Boolean(this.gatherCooldownActive[gn.ingredientId]);
+          gn.group.rotation.y += dt * (onCd ? 0.15 : 0.95);
+        }
+      }
 
-    // Ambient lagoon fish circling pier
-    for (const f of this.ambientFishes) {
-      f.angle += dt * f.speed;
-      const cx = Math.cos(f.angle) * f.radius;
-      const cz = 12.5 + Math.sin(f.angle) * (f.radius * 0.85);
-      f.group.position.set(cx, f.depth + Math.sin(this.elapsed * 2 + f.angle) * 0.08, cz);
-      f.group.rotation.y = -f.angle + Math.PI / 2;
+      // Ambient lagoon fish & sea props (skip when inside kitchen interior)
+      if (this.zone !== 'kitchen') {
+        for (const f of this.ambientFishes) {
+          f.angle += dt * f.speed;
+          const cx = Math.cos(f.angle) * f.radius;
+          const cz = 12.5 + Math.sin(f.angle) * (f.radius * 0.85);
+          f.group.position.set(cx, f.depth + Math.sin(this.elapsed * 2 + f.angle) * 0.08, cz);
+          f.group.rotation.y = -f.angle + Math.PI / 2;
+        }
+
+        if (this.lookoutBeaconHead) {
+          this.lookoutBeaconHead.rotation.y += dt * 0.72;
+        }
+
+        for (let i = 0; i < this.seaFoamRings.length; i++) {
+          const ring = this.seaFoamRings[i];
+          const pulse = Math.sin(this.elapsed * 2.1 + i * 1.15);
+          const s = 1 + pulse * 0.06;
+          ring.scale.set(s, s, 1);
+          const mat = ring.material as THREE.MeshBasicMaterial;
+          mat.opacity = 0.24 + (pulse * 0.5 + 0.5) * 0.16;
+        }
+
+        const allowFishSplashes = this.fishingPhase !== 'biting' && this.fishingPhase !== 'reeling';
+        for (let i = 0; i < this.jumpingFishes.length; i++) {
+          const jf = this.jumpingFishes[i];
+          if (jf.phase === 'wait') {
+            jf.timer -= dt;
+            if (jf.timer <= 0) {
+              jf.phase = 'leap';
+              jf.timer = 0;
+              jf.exitSplashed = false;
+              jf.enterSplashed = false;
+              jf.group.visible = true;
+            }
+          } else {
+            jf.timer += dt;
+            const u = Math.min(1, jf.timer / jf.leapDur);
+            const fx = THREE.MathUtils.lerp(jf.startX, jf.endX, u);
+            const fz = THREE.MathUtils.lerp(jf.startZ, jf.endZ, u);
+            const arcH = jf.peakY + 0.65;
+            const fy = -0.65 + Math.sin(u * Math.PI) * arcH;
+
+            jf.group.position.set(fx, fy, fz);
+
+            const dx = (jf.endX - jf.startX) / jf.leapDur;
+            const dz = (jf.endZ - jf.startZ) / jf.leapDur;
+            const vy = ((Math.cos(u * Math.PI) * Math.PI) / jf.leapDur) * arcH;
+            const horizSpeed = Math.max(0.01, Math.hypot(dx, dz));
+
+            jf.group.rotation.y = Math.atan2(-dz, dx);
+            jf.group.rotation.z = Math.atan2(vy, horizSpeed);
+            jf.group.rotation.x = Math.sin(u * Math.PI * 5) * 0.14;
+
+            if (allowFishSplashes) {
+              const camDistSq = this.camera.position.distanceToSquared(jf.group.position);
+              if (camDistSq < 2500) {
+                if (!jf.exitSplashed && u > 0.08 && fy >= 0) {
+                  jf.exitSplashed = true;
+                  _vec3B.set(fx, 0.04, fz);
+                  this.fishingEffects.triggerWaterSplash(_vec3B, 10, 0.72, 0xe0f2fe);
+                } else if (!jf.enterSplashed && u > 0.72 && fy <= 0.06) {
+                  jf.enterSplashed = true;
+                  _vec3B.set(fx, 0.04, fz);
+                  this.fishingEffects.triggerWaterSplash(_vec3B, 12, 0.85, 0xe0f2fe);
+                }
+              }
+            }
+
+            if (u >= 1) {
+              jf.phase = 'wait';
+              jf.timer = jf.waitDur + Math.random() * 1.4;
+              jf.group.visible = false;
+            }
+          }
+        }
+      }
     }
 
     // Boat bobbing on water when moored
-    if (this.zone !== 'sailing') {
+    if (this.zone !== 'sailing' && this.zone !== 'kitchen' && this.cookingStage === 'none') {
       this.boat.root.position.y = Math.sin(this.elapsed * 2.2) * 0.06;
       this.boat.root.rotation.z = Math.sin(this.elapsed * 1.7) * 0.035;
+    }
+
+    // Arrow keys rotate camera view (instead of moving the player/boat)
+    if (this.screenMode === 'playing' && this.cookingStage === 'none') {
+      const camYawSpeed = 2.05;
+      const camPitchSpeed = 1.25;
+      if (this.heldKeys.has('ArrowLeft')) this.cameraOrbitYaw += camYawSpeed * dt;
+      if (this.heldKeys.has('ArrowRight')) this.cameraOrbitYaw -= camYawSpeed * dt;
+      if (this.heldKeys.has('ArrowUp')) this.cameraOrbitPitch -= camPitchSpeed * dt;
+      if (this.heldKeys.has('ArrowDown')) this.cameraOrbitPitch += camPitchSpeed * dt;
+      this.cameraOrbitPitch = THREE.MathUtils.clamp(this.cameraOrbitPitch, -0.36, 0.62);
     }
 
     let moving = false;
@@ -1599,16 +1905,25 @@ export class TuvaluWorld {
     ) {
       let mx = this.virtualMoveX;
       let mz = this.virtualMoveZ;
-      if (this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) mz -= 1;
-      if (this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown')) mz += 1;
-      if (this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft')) mx -= 1;
-      if (this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight')) mx += 1;
+      if (this.heldKeys.has('KeyW')) mz -= 1;
+      if (this.heldKeys.has('KeyS')) mz += 1;
+      if (this.heldKeys.has('KeyA')) mx -= 1;
+      if (this.heldKeys.has('KeyD')) mx += 1;
 
       if (Math.hypot(mx, mz) > 0.08) {
         moving = true;
         const len = Math.max(1, Math.hypot(mx, mz));
         mx /= len;
         mz /= len;
+        // Align movement direction with current camera horizontal orbit
+        if (Math.abs(this.cameraOrbitYaw) > 0.0001) {
+          const c = Math.cos(this.cameraOrbitYaw);
+          const s = Math.sin(this.cameraOrbitYaw);
+          const rmx = mx * c + mz * s;
+          const rmz = -mx * s + mz * c;
+          mx = rmx;
+          mz = rmz;
+        }
         const speed = 6.2;
         const px = this.player.root.position.x;
         const pz = this.player.root.position.z;
@@ -1653,6 +1968,21 @@ export class TuvaluWorld {
                 else if (pz <= -13.8) nz = -13.8;
                 else if (px <= -5.75) nx = -5.75;
                 else if (px >= 5.75) nx = 5.75;
+              }
+            }
+            // Island props smooth circular pushout (crates, tower, benches, boulders)
+            for (let i = 0; i < this.islandPropColliders.length; i++) {
+              const obs = this.islandPropColliders[i];
+              const odx = nx - obs.x;
+              const odz = nz - obs.z;
+              const dist = Math.hypot(odx, odz);
+              if (dist < obs.r) {
+                if (dist > 0.0001) {
+                  nx = obs.x + (odx / dist) * obs.r;
+                  nz = obs.z + (odz / dist) * obs.r;
+                } else {
+                  nz = obs.z + obs.r;
+                }
               }
             }
           }
@@ -1836,23 +2166,27 @@ export class TuvaluWorld {
       this.caughtFishShowcase.position.y = this.player.root.position.y + 2.35 + Math.sin(this.elapsed * 3.2) * 0.12;
     }
 
-    // Roof & Front Wall cutaway transition when inside Kitchen
+    // Roof & Front Wall cutaway transition + toggle interior point lights only when indoors
     const showInterior = this.zone === 'kitchen' || this.cookingStage !== 'none';
     const targetRoofY = showInterior ? 12.5 : 4.6;
     this.kitchen.roofGroup.position.y = THREE.MathUtils.damp(this.kitchen.roofGroup.position.y, targetRoofY, 7, dt);
     this.kitchen.roofGroup.visible = this.kitchen.roofGroup.position.y < 11.2;
     this.kitchen.frontWallGroup.visible = !showInterior;
+    this.kitchenFillLight.visible = showInterior;
+    this.kitchen.hearthGlow.visible = showInterior;
 
-    // Kitchen hearth ember & pot boiling surface animation
-    const targetIntensity = this.cookingStage === 'cook' ? 1.2 + this.heatLevel * 4.4 : 1.8 + Math.sin(this.elapsed * 5) * 0.25;
-    this.kitchen.hearthGlow.intensity = THREE.MathUtils.damp(this.kitchen.hearthGlow.intensity, targetIntensity, 8, dt);
-    const boilRate = this.cookingStage === 'cook' ? 12 + this.heatLevel * 6 : 4;
-    this.kitchen.potLiquid.position.y = 0.54 + Math.sin(this.elapsed * boilRate) * 0.018;
-    const potPulse = 1 + Math.sin(this.elapsed * (boilRate * 0.9)) * (this.cookingStage === 'cook' ? 0.025 : 0.008);
-    this.kitchen.potLiquid.scale.set(potPulse, potPulse, 1);
-    const potLiquidMat = this.kitchen.potLiquid.material as THREE.MeshStandardMaterial;
-    potLiquidMat.emissiveIntensity =
-      0.32 + (this.cookingStage === 'cook' ? this.heatLevel * 0.65 : 0.08) + Math.sin(this.elapsed * 9) * 0.06;
+    // Kitchen hearth ember & pot boiling surface animation (skip outdoors)
+    if (showInterior) {
+      const targetIntensity = this.cookingStage === 'cook' ? 1.2 + this.heatLevel * 4.4 : 1.8 + Math.sin(this.elapsed * 5) * 0.25;
+      this.kitchen.hearthGlow.intensity = THREE.MathUtils.damp(this.kitchen.hearthGlow.intensity, targetIntensity, 8, dt);
+      const boilRate = this.cookingStage === 'cook' ? 12 + this.heatLevel * 6 : 4;
+      this.kitchen.potLiquid.position.y = 0.54 + Math.sin(this.elapsed * boilRate) * 0.018;
+      const potPulse = 1 + Math.sin(this.elapsed * (boilRate * 0.9)) * (this.cookingStage === 'cook' ? 0.025 : 0.008);
+      this.kitchen.potLiquid.scale.set(potPulse, potPulse, 1);
+      const potLiquidMat = this.kitchen.potLiquid.material as THREE.MeshStandardMaterial;
+      potLiquidMat.emissiveIntensity =
+        0.32 + (this.cookingStage === 'cook' ? this.heatLevel * 0.65 : 0.08) + Math.sin(this.elapsed * 9) * 0.06;
+    }
 
     // Pre-battle intro 3D fish & ingredient icons floating & diving into pot
     for (let i = 0; i < this.introShowcaseItems.length; i++) {
@@ -1902,8 +2236,12 @@ export class TuvaluWorld {
       }
     }
 
-    // Proximity station detection
-    this.detectNearbyStation();
+    // Proximity station detection throttled at ~10Hz
+    this.stationCheckTimer += dt;
+    if (this.stationCheckTimer >= 0.1) {
+      this.stationCheckTimer = 0;
+      this.detectNearbyStation();
+    }
 
     // Update outdoor pooled particles
     for (const p of this.particles) {
@@ -2373,6 +2711,18 @@ export class TuvaluWorld {
       }
     }
 
+    // 5. Lagoon emergent sea stacks collision
+    for (const ss of this.seaStackColliders) {
+      const dx = x - ss.x;
+      const dz = z - ss.z;
+      const d = Math.hypot(dx, dz);
+      const minRad = ss.r + 1.45;
+      if (d < minRad && d > 0.0001) {
+        x = ss.x + (dx / d) * (minRad + 0.06);
+        z = ss.z + (dz / d) * (minRad + 0.06);
+      }
+    }
+
     return [x, z];
   }
 
@@ -2392,6 +2742,7 @@ export class TuvaluWorld {
     const obstacles: { x: number; z: number; r: number }[] = [
       { x: 0, z: -13.5, r: 33.0 },
       ...OUTER_ISLANDS.map((i) => ({ x: i.position.x, z: i.position.z, r: 23.8 })),
+      ...this.seaStackColliders.map((s) => ({ x: s.x, z: s.z, r: s.r + 2.6 })),
     ];
 
     let steerX = ux;
@@ -2445,10 +2796,10 @@ export class TuvaluWorld {
     let forwardInput = 0;
     let steerInput = 0;
 
-    if (this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) forwardInput += 1;
-    if (this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown')) forwardInput -= 0.5;
-    if (this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft')) steerInput += 1;
-    if (this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight')) steerInput -= 1;
+    if (this.heldKeys.has('KeyW')) forwardInput += 1;
+    if (this.heldKeys.has('KeyS')) forwardInput -= 0.5;
+    if (this.heldKeys.has('KeyA')) steerInput += 1;
+    if (this.heldKeys.has('KeyD')) steerInput -= 1;
 
     const dest = this.getIslandDockTarget(this.sailingTarget);
     const hasManualStick = Math.hypot(this.virtualMoveX, this.virtualMoveZ) > 0.12;
@@ -2610,20 +2961,31 @@ export class TuvaluWorld {
       _camTargetPos.set(1.4, 3.8, -4.4);
       _camTargetLook.set(1.4, 1.55, -8.1);
     } else if (this.zone === 'kitchen') {
-      _camTargetPos.set(this.player.root.position.x * 0.4, 8.6, -1.2);
+      const baseOx = this.player.root.position.x * 0.4;
+      const baseOz = 7.6;
+      const dist = Math.hypot(baseOx, baseOz);
+      const baseAz = Math.atan2(baseOx, baseOz);
+      const az = baseAz + this.cameraOrbitYaw;
+      const camY = THREE.MathUtils.clamp(8.6 + this.cameraOrbitPitch * 5.2, 4.8, 12.5);
+      _camTargetPos.set(Math.sin(az) * dist, camY, -8.8 + Math.cos(az) * dist);
       _camTargetLook.set(0, 1.4, -8.8);
     } else if (this.zone === 'sailing') {
       const bx = this.boat.root.position.x;
       const bz = this.boat.root.position.z;
+      const sailDist = 12.5;
+      const sailElev = THREE.MathUtils.clamp(0.46 + this.cameraOrbitPitch * 0.85, 0.16, 1.05);
+      const sailHoriz = sailDist * Math.cos(sailElev);
+      const camAz = this.boatYaw + Math.PI + this.cameraOrbitYaw;
       _camTargetPos.set(
-        bx - Math.sin(this.boatYaw) * 10.5,
-        6.8,
-        bz - Math.cos(this.boatYaw) * 10.5,
+        bx + Math.sin(camAz) * sailHoriz,
+        1.2 + sailDist * Math.sin(sailElev),
+        bz + Math.cos(camAz) * sailHoriz,
       );
+      const lookAz = this.boatYaw + this.cameraOrbitYaw;
       _camTargetLook.set(
-        bx + Math.sin(this.boatYaw) * 5.0,
+        bx + Math.sin(lookAz) * 4.5,
         1.2,
-        bz + Math.cos(this.boatYaw) * 5.0,
+        bz + Math.cos(lookAz) * 4.5,
       );
     } else if (this.zone === 'fishing' && this.fishingPhase !== 'idle') {
       const px = this.player.root.position.x;
@@ -2640,14 +3002,31 @@ export class TuvaluWorld {
       } else {
         const bx = this.bobber.visible ? this.bobber.position.x : this.bobberBaseX;
         const bz = this.bobber.visible ? this.bobber.position.z : this.bobberBaseZ;
-        _camTargetPos.set(px - fx * 4.6 + rx * 5.2, py + 4.4, pz - fz * 4.6 + rz * 5.2);
+        const baseOx = -fx * 4.6 + rx * 5.2;
+        const baseOz = -fz * 4.6 + rz * 5.2;
+        const c = Math.cos(this.cameraOrbitYaw);
+        const s = Math.sin(this.cameraOrbitYaw);
+        const ox = baseOx * c + baseOz * s;
+        const oz = -baseOx * s + baseOz * c;
+        const camY = THREE.MathUtils.clamp(py + 4.4 + this.cameraOrbitPitch * 4.2, py + 1.9, py + 8.5);
+        _camTargetPos.set(px + ox, camY, pz + oz);
         _camTargetLook.set(px * 0.58 + bx * 0.42, 1.05 + py * 0.25, pz * 0.58 + bz * 0.42);
       }
     } else {
       const px = this.player.root.position.x;
       const py = this.player.root.position.y;
       const pz = this.player.root.position.z;
-      _camTargetPos.set(px + 6.2, 7.6 + py * 0.35, pz + 9.4);
+      const orbitDist = 12.92;
+      const baseAz = Math.atan2(6.2, 9.4);
+      const baseElev = Math.atan2(6.3, Math.hypot(6.2, 9.4));
+      const az = baseAz + this.cameraOrbitYaw;
+      const elev = THREE.MathUtils.clamp(baseElev + this.cameraOrbitPitch, 0.15, 1.12);
+      const horizR = orbitDist * Math.cos(elev);
+      _camTargetPos.set(
+        px + horizR * Math.sin(az),
+        1.3 + py * 0.35 + orbitDist * Math.sin(elev),
+        pz + horizR * Math.cos(az),
+      );
       _camTargetLook.set(px, 1.3 + py * 0.3, pz + 0.3);
     }
 
@@ -2715,6 +3094,9 @@ export class TuvaluWorld {
     window.removeEventListener('blur', this.onBlur);
     window.removeEventListener('resize', this.onResize);
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
+    this.renderer.domElement.removeEventListener('pointermove', this.onPointerMove);
+    this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp);
+    this.renderer.domElement.removeEventListener('pointercancel', this.onPointerCancel);
 
     this.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {

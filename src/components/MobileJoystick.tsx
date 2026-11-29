@@ -4,7 +4,7 @@ interface MobileJoystickProps {
   onMove: (x: number, z: number) => void;
 }
 
-export const MobileJoystick: React.FC<MobileJoystickProps> = ({ onMove }) => {
+export const MobileJoystick: React.FC<MobileJoystickProps> = React.memo(({ onMove }) => {
   const padRef = useRef<HTMLDivElement | null>(null);
   const [knob, setKnob] = useState({ x: 0, y: 0 });
   const activePointerRef = useRef<number | null>(null);
@@ -66,4 +66,4 @@ export const MobileJoystick: React.FC<MobileJoystickProps> = ({ onMove }) => {
       <span className="mt-1 text-[10px] font-bold text-cyan-100/80">이동 조이스틱</span>
     </div>
   );
-};
+});

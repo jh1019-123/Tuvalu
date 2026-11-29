@@ -127,6 +127,30 @@ function formatClockMmSs(ms: number): string {
   return `${min}:${sec.toString().padStart(2, '0')}`;
 }
 
+const WeatherStatusBadge: React.FC = React.memo(() => {
+  const [tickMs, setTickMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const iv = window.setInterval(() => setTickMs(Date.now()), 1000);
+    return () => clearInterval(iv);
+  }, []);
+  const info = getCurrentLagoonWeather(tickMs);
+  return (
+    <span
+      className="flex items-center gap-1 rounded-lg border border-sky-300/30 bg-sky-500/15 px-2 py-0.5 text-[11px] font-extrabold text-sky-100"
+      title={info.meta.judgeNeedHintKo}
+    >
+      <span>{info.meta.badgeEmoji}</span>
+      <span>{info.meta.nameKo}</span>
+      <span className="hidden md:inline text-amber-200">
+        · {FLAVOR_LABELS[info.meta.preferredFlavor].ko}↑
+      </span>
+      <span className="text-[10px] tabular-nums text-sky-300/90">
+        ({formatClockMmSs(info.remainingMs)})
+      </span>
+    </span>
+  );
+});
+
 function loadLocalInventory(): {
   fishInventory: CaughtFish[];
   pantry: Record<string, number>;
@@ -296,28 +320,54 @@ function GameApp() {
     setToast(msg);
   }, []);
 
+  const handleVirtualMove = useCallback((x: number, z: number) => {
+    worldRef.current?.setVirtualMove(x, z);
+  }, []);
+
   useEffect(() => {
     if (!toast) return;
     const t = window.setTimeout(() => setToast(null), 3200);
     return () => clearTimeout(t);
   }, [toast]);
 
-  // 1s Clock for weather atmosphere, fish freshness decay & gather cooldown nodes
+  const lastCooldownMaskRef = useRef<string>('');
+  const lastWeatherSyncedRef = useRef<string>('');
+
+  // Sync weather atmosphere & gather cooldown nodes without causing unnecessary React re-renders
   useEffect(() => {
+    const needsLiveNowMs =
+      zone === 'island' || activeModal === 'prep' || activeModal === 'realtime_prep';
+
     const syncNodes = () => {
       const t = Date.now();
-      setNowMs(t);
+      if (needsLiveNowMs) {
+        setNowMs(t);
+      }
       const map: Record<string, boolean> = {};
+      const activeIds: string[] = [];
       Object.entries(gatherCooldowns).forEach(([id, until]) => {
-        if (until > t) map[id] = true;
+        if (until > t) {
+          map[id] = true;
+          activeIds.push(id);
+        }
       });
-      worldRef.current?.setGatherCooldowns(map);
-      worldRef.current?.setWeather(getCurrentLagoonWeather(t).weather);
+      activeIds.sort();
+      const mask = activeIds.join(',');
+      if (mask !== lastCooldownMaskRef.current) {
+        lastCooldownMaskRef.current = mask;
+        worldRef.current?.setGatherCooldowns(map);
+      }
+      const nextWeather = getCurrentLagoonWeather(t).weather;
+      if (nextWeather !== lastWeatherSyncedRef.current) {
+        lastWeatherSyncedRef.current = nextWeather;
+        worldRef.current?.setWeather(nextWeather);
+        setNowMs(t);
+      }
     };
     syncNodes();
-    const iv = window.setInterval(syncNodes, 1000);
+    const iv = window.setInterval(syncNodes, needsLiveNowMs ? 1000 : 4000);
     return () => clearInterval(iv);
-  }, [gatherCooldowns]);
+  }, [gatherCooldowns, zone, activeModal]);
 
   // Persist local inventory, cooldowns, discovered recipes & guest state
   useEffect(() => {
@@ -1639,19 +1689,7 @@ function GameApp() {
               <span className="rounded-lg bg-teal-400/20 px-2 py-0.5 sm:px-2.5 sm:py-1 text-[11px] sm:text-xs font-extrabold text-teal-200">
                 {currentZoneLabel}
               </span>
-              <span
-                className="flex items-center gap-1 rounded-lg border border-sky-300/30 bg-sky-500/15 px-2 py-0.5 text-[11px] font-extrabold text-sky-100"
-                title={weatherInfo.meta.judgeNeedHintKo}
-              >
-                <span>{weatherInfo.meta.badgeEmoji}</span>
-                <span>{weatherInfo.meta.nameKo}</span>
-                <span className="hidden md:inline text-amber-200">
-                  · {FLAVOR_LABELS[weatherInfo.meta.preferredFlavor].ko}↑
-                </span>
-                <span className="text-[10px] tabular-nums text-sky-300/90">
-                  ({formatClockMmSs(weatherInfo.remainingMs)})
-                </span>
-              </span>
+              <WeatherStatusBadge />
               <span className="tabular-nums text-xs sm:text-sm font-black text-amber-300">
                 {profile.coins} T$
               </span>
@@ -1795,7 +1833,7 @@ function GameApp() {
 
           {/* Mobile Touch Joystick (works for both walking & boat steering!) */}
           {showJoystick && canOpenOverlay && activeModal === 'none' ? (
-            <MobileJoystick onMove={(x, z) => worldRef.current?.setVirtualMove(x, z)} />
+            <MobileJoystick onMove={handleVirtualMove} />
           ) : null}
 
           {/* Mobile / Quick Jump Button (bottom-right) */}
@@ -2187,7 +2225,7 @@ function GameApp() {
             </div>
 
             <div className="mt-4 rounded-2xl bg-[#0c3747] p-4 text-xs leading-relaxed text-slate-200 space-y-1">
-              <div>• <strong>자유 이동 &amp; 점프</strong>: WASD/방향키 또는 조이스틱으로 섬을 자유롭게 탐험하고 <strong>Space(스페이스)</strong>로 점프하세요.</div>
+              <div>• <strong>이동 · 시야 · 점프</strong>: <strong>WASD</strong> 또는 조이스틱으로 이동하고, <strong>방향키(←↑↓→)</strong>나 <strong>오른쪽 빈 화면 슬라이드</strong>로 시야를 회전하며, <strong>Space</strong>로 점프하세요.</div>
               <div>• <strong>날씨 &amp; 생선 신선도</strong>: 라군 날씨에 따라 심사위원 입맛이 변하며, 낚은 물고기는 시간이 지날수록 신선도가 하락합니다!</div>
               <div>• <strong>선착장 &amp; 배 항해</strong>: 동쪽 선착장에서 배를 띄워 약 30초 거리의 3개 외곽 섬에서 희귀 재료를 채집하세요!</div>
               <div>• <strong>요리 대결 &amp; 비밀 레시피</strong>: 요리 중 날아드는 날파리를 터치해 막아내고, 등급+카테고리 힌트로 숨겨진 비법 요리를 해금해보세요.</div>
