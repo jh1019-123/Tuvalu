@@ -30,6 +30,7 @@ import {
   KitchenBuildingRefs,
 } from './models';
 import { createProceduralTextures, ProceduralTextureSet } from './textures';
+import { CookingParticleAnchors, CookingParticleSystem } from './cookingParticles';
 
 const _vec3A = new THREE.Vector3();
 const _vec3B = new THREE.Vector3();
@@ -72,6 +73,7 @@ export class TuvaluWorld {
   private camera: THREE.PerspectiveCamera;
   private textures: ProceduralTextureSet;
   private isSoftwareGl: boolean;
+  private pixelRatio: number;
 
   private frameId = 0;
   private disposed = false;
@@ -179,6 +181,15 @@ export class TuvaluWorld {
   // Pooled Particles
   private particles: ParticleItem[] = [];
   private particleGroup = new THREE.Group();
+  private cookingParticles: CookingParticleSystem;
+  private particleAnchors: CookingParticleAnchors = {
+    sinkPos: new THREE.Vector3(-3.4, 1.98, -12.1),
+    boardPos: new THREE.Vector3(0, 2.17, -12.1),
+    potLiquidPos: new THREE.Vector3(3.4, 2.55, -12.1),
+    emberPos: new THREE.Vector3(3.4, 1.93, -12.1),
+    playerPlatePos: new THREE.Vector3(0.75, 1.95, -7.7),
+    rivalPlatePos: new THREE.Vector3(2.05, 1.95, -7.7),
+  };
 
   // Interactive meshes for click raycasting
   private clickTargets: { object: THREE.Object3D; action: string }[] = [];
@@ -204,7 +215,8 @@ export class TuvaluWorld {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.pixelRatio = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2);
+    this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -320,9 +332,14 @@ export class TuvaluWorld {
     this.fishingLine.visible = false;
     this.scene.add(this.fishingLine);
 
-    // Pooled Particles
+    // Pooled Particles & Procedural Cooking Shader Particle System
     this.initParticlePool();
     this.scene.add(this.particleGroup);
+
+    this.cookingParticles = new CookingParticleSystem(maxAniso, this.pixelRatio);
+    this.scene.add(this.cookingParticles.group);
+    this.scene.updateMatrixWorld(true);
+    this.refreshKitchenParticleAnchors();
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
@@ -1020,7 +1037,17 @@ export class TuvaluWorld {
       this.resetActorPoses();
       this.setCuttingBoardFish(null);
       this.clearPlatedDishes();
+      this.cookingParticles.clear();
     }
+  }
+
+  private refreshKitchenParticleAnchors() {
+    this.particleAnchors.sinkPos.set(-3.4, 1.98, -12.1);
+    this.kitchen.cuttingBoardFishAnchor.getWorldPosition(this.particleAnchors.boardPos);
+    this.kitchen.potLiquid.getWorldPosition(this.particleAnchors.potLiquidPos);
+    this.kitchen.emberMesh.getWorldPosition(this.particleAnchors.emberPos);
+    this.kitchen.playerPlate.getWorldPosition(this.particleAnchors.playerPlatePos);
+    this.kitchen.rivalPlate.getWorldPosition(this.particleAnchors.rivalPlatePos);
   }
 
   public setWeather(weather: WeatherId) {
@@ -1052,17 +1079,8 @@ export class TuvaluWorld {
   }
 
   public triggerKitchenBurst(station: 'wash' | 'prep' | 'cook' | 'judging', colorHex = 0x38bdf8) {
-    const pos = _vec3A;
-    if (station === 'wash') {
-      pos.set(-3.4, 1.9, -12.1);
-    } else if (station === 'prep') {
-      pos.set(0, 1.85, -12.1);
-    } else if (station === 'cook') {
-      pos.set(3.4, 2.2, -12.1);
-    } else {
-      pos.set(1.4, 2.1, -7.7);
-    }
-    this.spawnBurst(pos, colorHex, 10, 3.2);
+    this.refreshKitchenParticleAnchors();
+    this.cookingParticles.triggerStageBurst(station, this.particleAnchors, colorHex);
   }
 
   public triggerPotDrop(colorHex: number, kind: 'fish' | 'meat' | 'vegetable' | 'salt' | 'spice' = 'spice') {
@@ -1092,8 +1110,8 @@ export class TuvaluWorld {
 
   public triggerFanStroke() {
     this.fanSwingTimer = 0.24;
-    _vec3A.set(3.4, 1.65, -12.05);
-    this.spawnBurst(_vec3A, 0xf97316, 8, 3.5);
+    this.refreshKitchenParticleAnchors();
+    this.cookingParticles.triggerFanGust(this.particleAnchors, this.heatLevel);
   }
 
   public triggerIntroItemIntoPot(index: number) {
@@ -1302,6 +1320,8 @@ export class TuvaluWorld {
     const h = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.pixelRatio = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2);
+    this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(w, h);
   };
 
@@ -1646,10 +1666,16 @@ export class TuvaluWorld {
     this.kitchen.roofGroup.visible = this.kitchen.roofGroup.position.y < 11.2;
     this.kitchen.frontWallGroup.visible = !showInterior;
 
-    // Kitchen hearth ember & pot animation
+    // Kitchen hearth ember & pot boiling surface animation
     const targetIntensity = this.cookingStage === 'cook' ? 1.2 + this.heatLevel * 4.4 : 1.8 + Math.sin(this.elapsed * 5) * 0.25;
     this.kitchen.hearthGlow.intensity = THREE.MathUtils.damp(this.kitchen.hearthGlow.intensity, targetIntensity, 8, dt);
-    this.kitchen.potLiquid.position.y = 0.54 + Math.sin(this.elapsed * (this.cookingStage === 'cook' ? 12 + this.heatLevel * 6 : 4)) * 0.018;
+    const boilRate = this.cookingStage === 'cook' ? 12 + this.heatLevel * 6 : 4;
+    this.kitchen.potLiquid.position.y = 0.54 + Math.sin(this.elapsed * boilRate) * 0.018;
+    const potPulse = 1 + Math.sin(this.elapsed * (boilRate * 0.9)) * (this.cookingStage === 'cook' ? 0.025 : 0.008);
+    this.kitchen.potLiquid.scale.set(potPulse, potPulse, 1);
+    const potLiquidMat = this.kitchen.potLiquid.material as THREE.MeshStandardMaterial;
+    potLiquidMat.emissiveIntensity =
+      0.32 + (this.cookingStage === 'cook' ? this.heatLevel * 0.65 : 0.08) + Math.sin(this.elapsed * 9) * 0.06;
 
     // Pre-battle intro 3D fish & ingredient icons floating & diving into pot
     for (let i = 0; i < this.introShowcaseItems.length; i++) {
@@ -1663,14 +1689,14 @@ export class TuvaluWorld {
         if (item.t >= 1) {
           item.state = 'done';
           item.group.visible = false;
-          _vec3A.set(3.4, 1.9, -12.1);
-          this.spawnBurst(_vec3A, item.colorHex, 16, 4.0);
+          this.refreshKitchenParticleAnchors();
+          this.cookingParticles.triggerPotDropSplash(this.particleAnchors, item.colorHex);
         } else {
           const u = item.t;
           const arcLift = Math.sin(u * Math.PI) * 0.7;
           item.group.position.x = THREE.MathUtils.lerp(item.basePos.x, 3.4, u);
           item.group.position.z = THREE.MathUtils.lerp(item.basePos.z, -12.1, u);
-          item.group.position.y = THREE.MathUtils.lerp(item.basePos.y, 1.65, u * u) + arcLift;
+          item.group.position.y = THREE.MathUtils.lerp(item.basePos.y, 2.45, u * u) + arcLift;
           item.group.rotation.y += dt * 6;
           item.group.scale.setScalar(1 - u * 0.45);
         }
@@ -1682,8 +1708,8 @@ export class TuvaluWorld {
       const item = this.potDropItems[i];
       item.t += dt * 2.15;
       if (item.t >= 1) {
-        _vec3A.set(3.4, 1.9, -12.1);
-        this.spawnBurst(_vec3A, item.colorHex, 14, 3.8);
+        this.refreshKitchenParticleAnchors();
+        this.cookingParticles.triggerPotDropSplash(this.particleAnchors, item.colorHex);
         this.scene.remove(item.mesh);
         if ((item.mesh as THREE.Mesh).isMesh) {
           (item.mesh as THREE.Mesh).geometry.dispose();
@@ -1693,7 +1719,7 @@ export class TuvaluWorld {
       } else {
         const dropEase = item.t * item.t;
         item.mesh.position.x = THREE.MathUtils.lerp(item.startX, 3.4, item.t);
-        item.mesh.position.y = THREE.MathUtils.lerp(3.45, 1.68, dropEase);
+        item.mesh.position.y = THREE.MathUtils.lerp(3.45, 2.45, dropEase);
         item.mesh.rotation.x += dt * 7;
         item.mesh.rotation.z += dt * 5;
       }
@@ -1702,7 +1728,7 @@ export class TuvaluWorld {
     // Proximity station detection
     this.detectNearbyStation();
 
-    // Update particles
+    // Update outdoor pooled particles
     for (const p of this.particles) {
       if (!p.active) continue;
       p.life += dt;
@@ -1717,6 +1743,21 @@ export class TuvaluWorld {
       (p.mesh.material as THREE.MeshBasicMaterial).opacity = 1 - t;
       p.mesh.scale.setScalar(Math.max(0.1, (1 - t * 0.5) * 1.1));
     }
+
+    // Update realistic shader-based kitchen particle VFX
+    if (showInterior) {
+      this.refreshKitchenParticleAnchors();
+    }
+    this.cookingParticles.update(
+      dt,
+      this.elapsed,
+      this.cookingStage,
+      this.heatLevel,
+      this.weatherWindStrength,
+      this.particleAnchors,
+      this.pixelRatio,
+      showInterior,
+    );
 
     // Smooth camera tracking
     this.updateCamera(dt);
@@ -2232,14 +2273,14 @@ export class TuvaluWorld {
       _camTargetPos.set(3.4, 3.85, -7.8);
       _camTargetLook.set(3.4, 2.25, -11.9);
     } else if (this.cookingStage === 'wash') {
-      _camTargetPos.set(-3.4, 3.8, -8.5);
-      _camTargetLook.set(-3.4, 1.5, -12.1);
+      _camTargetPos.set(-3.4, 3.7, -8.1);
+      _camTargetLook.set(-3.1, 1.75, -12.1);
     } else if (this.cookingStage === 'prep') {
-      _camTargetPos.set(0, 3.6, -9.2);
-      _camTargetLook.set(0, 1.65, -12.1);
+      _camTargetPos.set(0.15, 3.7, -8.1);
+      _camTargetLook.set(0.55, 1.85, -12.1);
     } else if (this.cookingStage === 'cook' || this.cookingStage === 'waiting_opponent') {
-      _camTargetPos.set(3.4, 3.7, -8.8);
-      _camTargetLook.set(3.4, 1.65, -12.1);
+      _camTargetPos.set(3.4, 3.85, -7.8);
+      _camTargetLook.set(3.4, 2.35, -12.1);
     } else if (this.cookingStage === 'judging' || this.cookingStage === 'result') {
       _camTargetPos.set(1.4, 3.8, -4.4);
       _camTargetLook.set(1.4, 1.55, -8.1);
@@ -2347,6 +2388,7 @@ export class TuvaluWorld {
         }
       }
     });
+    this.cookingParticles.dispose();
     this.textures.disposeAll();
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {
