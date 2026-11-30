@@ -296,7 +296,6 @@ export class TuvaluWorld {
     this.kitchen.stationInteractables.forEach((s) => {
       this.clickTargets.push({ object: s.mesh, action: s.action });
     });
-    this.clickTargets.push({ object: this.kitchen.doorTrigger, action: 'enter_kitchen' });
 
     // Boat moored at East Boat Dock
     this.boat = buildBoatGroup();
@@ -1959,16 +1958,13 @@ export class TuvaluWorld {
               nx *= s;
               nz = -13.5 + (nz + 13.5) * s;
             }
-            // Kitchen doorway / building wall collision
+            // Solid Kitchen building wall collision (entry only via UI button)
             if (Math.abs(nx) < 5.75 && nz > -13.8 && nz < -3.2) {
-              if (Math.abs(nx) < 1.5 && nz < -3.1 && nz > -5.2) {
-                this.callbacks.onZoneAutoSwitch?.('kitchen');
-              } else {
-                if (pz >= -3.2) nz = -3.2;
-                else if (pz <= -13.8) nz = -13.8;
-                else if (px <= -5.75) nx = -5.75;
-                else if (px >= 5.75) nx = 5.75;
-              }
+              if (pz >= -3.2) nz = -3.2;
+              else if (pz <= -13.8) nz = -13.8;
+              else if (px <= -5.75) nx = -5.75;
+              else if (px >= 5.75) nx = 5.75;
+              else nz = -3.2;
             }
             // Island props smooth circular pushout (crates, tower, benches, boulders)
             for (let i = 0; i < this.islandPropColliders.length; i++) {
